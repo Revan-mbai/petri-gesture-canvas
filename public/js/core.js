@@ -301,6 +301,8 @@ function enforceLock(idea, original, locked) {
 
 const NOVELTY = ["new", "partly exists", "exists"];
 const PATHS = ["direct", "symbiosis", "adaptation", "migration"];
+// How each path is shown to people (detail panel and PDF).
+export const PATH_LABEL = { direct: "Direct fit", symbiosis: "Symbiosis (partnership)", adaptation: "Adaptation (build capability)", migration: "Migration (better host)" };
 const LABELS = ["Evidence", "Assumption", "Unknown"];
 
 export function validateResult(action, obj, payload) {

@@ -3,8 +3,10 @@
 import { DOMAIN, GENE_KEYS, geneLabel } from "./domain.js";
 import { Board, esc } from "./board.js";
 import { HandTracker } from "./hands.js";
-import { isFlick } from "./gestures.js";
+import { evolveTarget, isFlick } from "./gestures.js";
 import { callPetri, loadStatus, setAccessCode, status } from "./api.js";
+import { PATH_LABEL } from "./core.js";
+import { exportPdf } from "./pdf.js";
 import * as store from "./store.js";
 import { listenOnce, speechSupported } from "./speech.js";
 
@@ -40,7 +42,6 @@ function renderStatus() {
 }
 
 const LABEL_CLASS = { Evidence: "ev", Assumption: "as", Unknown: "un" };
-const PATH_LABEL = { direct: "Direct fit", symbiosis: "Symbiosis (partnership)", adaptation: "Adaptation (build capability)", migration: "Migration (better host)" };
 
 function renderDetail() {
   const panel = $("#detail");
@@ -113,7 +114,9 @@ function renderDetail() {
     ${idea.parents.length ? `<p class="muted">Parents: ${idea.parents.map((id) => esc(titleOf(id))).join(" × ")}</p>` : ""}
     <div class="detail-actions">
       <button data-act="refine" ${busy ? "disabled" : ""} title="Make it more feasible without changing the protected gene">Refine${idea.lockedGene ? " (keep 🔒)" : ""}</button>
-      <button data-act="mutate" ${busy ? "disabled" : ""} title="Change 1-2 genes at the same level">Sideways mutate</button>
+      <button data-act="bolder" ${busy || idea.level >= 5 ? "disabled" : ""} title="Mutate it one level bolder">▲ Bolder</button>
+      <button data-act="tamer" ${busy || idea.level <= 1 ? "disabled" : ""} title="Mutate it one level tamer">▼ Tamer</button>
+      <button data-act="sideways" ${busy ? "disabled" : ""} title="Change 1-2 genes at the same level">↔ Sideways</button>
       <button data-act="prototype" ${busy ? "disabled" : ""}>Prototype sheet</button>
       <button data-act="reject" class="ghost" ${busy ? "disabled" : ""}>Reject</button>
     </div>
@@ -125,7 +128,7 @@ function renderDetail() {
     <p class="muted small">Lock one gene to protect the idea's originality when you refine it.</p>
     ${proto ? `<h4>Prototype</h4>${proto}` : ""}
     <h4>Company tests</h4>
-    ${tests || '<p class="muted small">Drag the card onto a company zone to test novelty and fit.</p>'}
+    ${tests || '<p class="muted small">Drop the card on a company on the left to test novelty and fit.</p>'}
     ${history ? `<h4>Earlier versions</h4><ul class="history">${history}</ul>` : ""}
   `;
 }
@@ -161,6 +164,7 @@ function openModal(id) {
 }
 
 function closeModals() {
+  if (cameraAnswer) answerCamera(false); // closing the camera question counts as "Not now"
   for (const m of document.querySelectorAll(".modal")) m.hidden = true;
 }
 
@@ -195,12 +199,12 @@ async function ai(action, payload, ideaIds, label) {
 }
 
 async function seedIdeas() {
-  toast("Growing conventional seed ideas…");
-  const result = await ai("seed", { count: 4 }, [], "Seeding");
+  toast("Generating a few starter ideas…");
+  const result = await ai("seed", { count: 4 }, [], "Generating");
   if (!result) return;
   for (const raw of result.ideas) {
-    const idea = store.addIdea(raw, { origin: "ai-seed", pos: board.placeFor(raw.level, state.ideas) });
-    store.logEvent("seed", `AI seed: "${idea.title}" (L${idea.level})`, idea.id);
+    const idea = store.addIdea(raw, { origin: "ai-seed", pos: board.placeFor(state.ideas) });
+    store.logEvent("seed", `AI idea: "${idea.title}" (L${idea.level})`, idea.id);
   }
   render();
 }
@@ -212,25 +216,33 @@ async function addHumanIdea(text) {
   const result = await ai("genomize", { text: clean }, [], "Reading");
   if (!result) return;
   const raw = result.idea;
-  const idea = store.addIdea(raw, { origin: "human", humanText: clean, pos: board.placeFor(raw.level, state.ideas) });
+  const idea = store.addIdea(raw, { origin: "human", humanText: clean, pos: board.placeFor(state.ideas) });
   store.logEvent("human", `Human idea: "${clean}" → "${idea.title}" (L${idea.level})`, idea.id);
   render();
   board.flash(idea.id);
 }
 
-async function mutate(id, toLevel, revertPos) {
+// dir: "up" (bolder), "down" (tamer) or "side" (same level). Used by the Evolve tools and the detail panel.
+function evolve(id, dir) {
+  const idea = store.getIdea(id);
+  if (!idea) return;
+  const to = evolveTarget(idea.level, dir);
+  if (to == null) {
+    const where = dir === "up" ? "the boldest level (L5 Extreme)" : "the tamest level (L1 Conventional)";
+    toast(`"${idea.title}" is already at ${where}. Try Sideways.`);
+    return;
+  }
+  return mutate(id, to);
+}
+
+async function mutate(id, toLevel) {
   const idea = store.getIdea(id);
   if (!idea) return;
   const from = idea.level;
-  const label = toLevel > from ? `Mutating out → L${toLevel}` : toLevel < from ? `Taming → L${toLevel}` : "Mutating";
+  const label = toLevel > from ? `Bolder → L${toLevel}` : toLevel < from ? `Tamer → L${toLevel}` : "Mutating sideways";
   const result = await ai("mutate", { idea: store.ideaPayload(idea), targetLevel: toLevel, lockedGene: idea.lockedGene }, [id], label);
   const now = store.getIdea(id);
-  if (!now) return;
-  if (!result) {
-    if (revertPos) now.pos = revertPos;
-    render();
-    return;
-  }
+  if (!now || !result) return;
   const changed = result.changed.map(geneLabel).join(", ");
   const note = result.note || (changed ? `changed ${changed}` : "mutated");
   const oldTitle = now.title;
@@ -248,7 +260,7 @@ async function crossover(aId, bId) {
   if (!result) return;
   const raw = result.idea;
   const bNow = store.getIdea(bId) || b;
-  const pos = board.placeFor(raw.level, state.ideas, board.angleOf(bNow.pos) + 0.25);
+  const pos = board.placeFor(state.ideas, bNow.pos); // next to the card it was dropped on
   const child = store.addIdea(raw, {
     origin: "crossover",
     parents: [aId, bId],
@@ -270,11 +282,9 @@ async function refine(id) {
   const now = store.getIdea(id);
   if (!result || !now) return;
   const oldTitle = now.title;
-  const oldLevel = now.level;
   const note = [result.note, ...result.changes].filter(Boolean).join(" · ") || "refined";
   store.evolveIdea(now, result.idea, `refined: ${note}`);
   if (result.protectedGene) now.lockedGene = result.protectedGene;
-  if (now.level !== oldLevel) now.pos = board.placeFor(now.level, state.ideas.filter((x) => x.id !== id), board.angleOf(now.pos));
   store.save();
   store.logEvent("refine", `Refined "${oldTitle}" keeping ${geneLabel(now.lockedGene)}: "${now.title}". ${note}`, id);
   render();
@@ -343,8 +353,8 @@ function dropTargetAt(x, y, dragId) {
   for (const z of document.querySelectorAll("[data-zone]")) {
     const r = z.getBoundingClientRect();
     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-      const [type, companyId] = z.dataset.zone.split(":");
-      return { type, companyId, el: z };
+      const [type, arg] = z.dataset.zone.split(":"); // "evolve:up", "company:insurtech", "fossil"
+      return { type, arg, el: z };
     }
   }
   const cardId = board.cardAt(x, y, dragId);
@@ -381,7 +391,7 @@ function moveDrag(key, x, y) {
   board.moveCard(d.id, cx, cy);
 
   const t = dropTargetAt(x, y, d.id);
-  const same = t && d.target && t.type === d.target.type && (t.id ?? t.companyId) === (d.target.id ?? d.target.companyId);
+  const same = t && d.target && t.type === d.target.type && (t.id ?? t.arg) === (d.target.id ?? d.target.arg);
   if (!same) {
     clearTargets(d);
     if (t) {
@@ -390,15 +400,21 @@ function moveDrag(key, x, y) {
       if (t.type === "card") board.markTarget(t.id, true);
     }
   }
-  const idea = store.getIdea(d.id);
-  if (t?.type === "card") board.showRing(null, "Drop to breed these two ideas");
-  else if (t?.type === "company") board.showRing(null, "Drop to test novelty and company fit");
-  else if (t?.type === "fossil") board.showRing(null, "Drop to reject");
-  else if (board.containsPoint(cx, cy) && idea) {
-    const lvl = board.levelAt(cx, cy);
-    const txt = lvl > idea.level ? `Drop to mutate outward → L${lvl} ${DOMAIN.levels[lvl - 1].label}` : lvl < idea.level ? `Drop to tame → L${lvl} ${DOMAIN.levels[lvl - 1].label}` : "Drop to move (same level)";
-    board.showRing(lvl, txt);
-  } else board.clearRing();
+  board.showHint(dropHint(t, store.getIdea(d.id)));
+}
+
+function dropHint(t, idea) {
+  if (!t || !idea) return "";
+  if (t.type === "card") return "Drop to breed these two ideas";
+  if (t.type === "company") return "Drop to test novelty and company fit";
+  if (t.type === "fossil") return "Drop to reject";
+  if (t.type === "evolve") {
+    if (t.arg === "side") return "Drop to mutate sideways (same level)";
+    const to = evolveTarget(idea.level, t.arg);
+    if (to == null) return `Already L${idea.level} ${DOMAIN.levels[idea.level - 1].label}. Try Sideways`;
+    return `Drop to make it ${t.arg === "up" ? "bolder" : "tamer"} → L${to} ${DOMAIN.levels[to - 1].label}`;
+  }
+  return "";
 }
 
 function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
@@ -408,7 +424,7 @@ function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
   board.setDragging(d.id, false);
   const target = d.target;
   clearTargets(d);
-  board.clearRing();
+  board.showHint("");
   const idea = store.getIdea(d.id);
   if (!idea) return render();
 
@@ -425,7 +441,12 @@ function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
   if (target?.type === "company") {
     idea.pos = d.start;
     render();
-    return envtest(d.id, target.companyId);
+    return envtest(d.id, target.arg);
+  }
+  if (target?.type === "evolve") {
+    idea.pos = d.start;
+    render();
+    return evolve(d.id, target.arg);
   }
   if (target?.type === "card") {
     idea.pos = d.start;
@@ -442,11 +463,11 @@ function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
     idea.pos = d.start;
     return render();
   }
-  idea.pos = board.toNorm(cx, cy);
-  const lvl = board.levelAt(cx, cy);
+  // A plain drop just moves the card (to cluster ideas); keep the whole card on the canvas.
+  const c = board.clampCenter(cx, cy);
+  idea.pos = board.toNorm(c.x, c.y);
   store.save();
   render();
-  if (lvl !== idea.level) mutate(d.id, lvl, d.start);
 }
 
 // Mouse / touch / pen
@@ -526,31 +547,77 @@ function onHandGesture({ type, dir, x, y }) {
   else selectIdea(id);
 }
 
+// ---------- camera ----------
+// With the camera on, its image is the canvas background (body.camera-on). Without it, the canvas is blank.
+
+const CAM_LABEL = { off: "Turn on camera", starting: "Waiting for camera…", loading: "Loading hand tracking…", on: "Turn off camera" };
+
+function onCameraStatus(s) {
+  const btn = $("#cam-btn");
+  btn.dataset.state = s;
+  btn.setAttribute("aria-pressed", String(s === "on" || s === "loading"));
+  btn.disabled = s === "starting";
+  btn.title = s === "off" ? "Track your hands with the camera" : s === "on" ? "The mouse keeps working without the camera" : "";
+  $("#cam-label").textContent = CAM_LABEL[s] || CAM_LABEL.off;
+  document.body.classList.toggle("camera-on", s === "loading" || s === "on");
+}
+
 const tracker = new HandTracker({
   video: $("#cam-video"),
   canvas: $("#cam-canvas"),
   onPointer: onHandPointer,
   onPointerLost: onHandLost,
   onGesture: onHandGesture,
-  onStatus: (s) => {
-    const btn = $("#cam-btn");
-    btn.dataset.state = s;
-    btn.textContent = s === "on" ? "Stop camera" : s === "loading" ? "Loading hand tracking…" : "Start camera";
-    btn.disabled = s === "loading";
-    $("#cam-box").classList.toggle("on", s === "on");
-    $("#cam-status").textContent = s === "on" ? "Tracking up to 2 hands. Video stays on this laptop." : s === "loading" ? "Downloading the hand model (first time only)…" : "Camera off. Mouse still works.";
-  },
+  onStatus: onCameraStatus,
 });
 
-$("#cam-btn").addEventListener("click", async () => {
-  if (tracker.running) return tracker.stop();
+async function startCamera() {
   try {
     await tracker.start();
+    if (!tracker.running) return;
     store.logEvent("camera", "Hand tracking started");
+    toast("Camera on. Pinch a card to pick it up.");
   } catch (err) {
-    toast(err.message, { kind: "error", ms: 6500 });
+    const next =
+      err.code === "denied"
+        ? "You have a blank canvas: drag cards with the mouse and use the tools on the left. To use gestures later, allow the camera from the address bar, then press Turn on camera."
+        : "You have a blank canvas: drag cards with the mouse and use the tools on the left.";
+    toast(`${err.message} ${next}`, { kind: "error", ms: 9000 });
   }
+}
+
+function cameraDeclined() {
+  toast("Camera off. Brainstorm with the mouse and the tools on the left. You can turn the camera on from the top bar.", { ms: 6500 });
+}
+
+$("#cam-btn").addEventListener("click", () => {
+  if (!tracker.active) return startCamera();
+  tracker.stop();
+  store.logEvent("camera", "Hand tracking stopped");
+  toast("Camera off. The mouse still works.");
 });
+
+// Asked every time the app opens. Resolves true for "Turn on camera", false for "Not now" (or closing it).
+let cameraAnswer = null;
+
+function askForCamera() {
+  $("#camera-modal").hidden = false;
+  $("#cam-yes").focus();
+  return new Promise((resolve) => {
+    cameraAnswer = resolve;
+  });
+}
+
+function answerCamera(yes) {
+  if (!cameraAnswer) return;
+  const resolve = cameraAnswer;
+  cameraAnswer = null;
+  $("#camera-modal").hidden = true;
+  resolve(yes);
+}
+
+$("#cam-yes").addEventListener("click", () => answerCamera(true));
+$("#cam-no").addEventListener("click", () => answerCamera(false));
 
 // ---------- voice / text input ----------
 
@@ -607,7 +674,9 @@ $("#detail").addEventListener("click", (e) => {
   const act = b.dataset.act;
   if (act === "close") selectIdea(null);
   else if (act === "refine") refine(id);
-  else if (act === "mutate") mutate(id, store.getIdea(id).level, null);
+  else if (act === "bolder") evolve(id, "up");
+  else if (act === "tamer") evolve(id, "down");
+  else if (act === "sideways") evolve(id, "side");
   else if (act === "prototype") prototype(id);
   else if (act === "reject") reject(id, "rejected from the detail panel");
   else if (act === "up") vote(id, 1);
@@ -657,15 +726,16 @@ $("#fossil-list").addEventListener("click", (e) => {
   if (!id) return;
   const idea = store.restoreIdea(id);
   if (idea) {
-    if (!board.containsPoint(board.toClient(idea.pos).x, board.toClient(idea.pos).y)) idea.pos = board.placeFor(idea.level, state.ideas);
+    const at = board.toClient(idea.pos);
+    if (!board.containsPoint(at.x, at.y)) idea.pos = board.placeFor(state.ideas, null, idea.id);
     store.logEvent("restore", `Restored "${idea.title}"`, id);
   }
   closeModals();
   render();
 });
 
-function download(name, text, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+function download(name, data, type) {
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -675,11 +745,29 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Local date and time for file names, e.g. 202612021430.
 function stamp() {
-  return new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-$("#export-md").addEventListener("click", () => download(`petri-session-${stamp()}.md`, store.exportMarkdown({ mode: status.mode, model: status.model }), "text/markdown"));
+$("#export-pdf").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "Preparing PDF…";
+  try {
+    const blob = await exportPdf(state, { mode: status.mode, model: status.model });
+    download(`petri-brainstorm-${stamp()}.pdf`, blob);
+    store.logEvent("export", "Exported the brainstorm as PDF");
+  } catch (err) {
+    toast(err.message || "Could not make the PDF.", { kind: "error", ms: 6500 });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Export PDF";
+  }
+});
 $("#export-json").addEventListener("click", () => download(`petri-session-${stamp()}.json`, store.exportJson({ mode: status.mode, model: status.model }), "application/json"));
 $("#reset-btn").addEventListener("click", () => openModal("#reset-modal"));
 $("#reset-confirm").addEventListener("click", () => {
@@ -698,8 +786,9 @@ for (const m of document.querySelectorAll(".modal")) {
 }
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    const modalOpen = [...document.querySelectorAll(".modal")].some((m) => !m.hidden);
     closeModals();
-    if (selectedId) selectIdea(null);
+    if (selectedId && !modalOpen) selectIdea(null);
   }
 });
 
@@ -710,11 +799,15 @@ function renderBrief() {
 function renderZones() {
   $("#zones").innerHTML = DOMAIN.companies
     .map(
-      (c) => `<div class="zone" data-zone="company:${c.id}">
-        <b>${esc(c.label)}</b><span class="muted">${esc(c.examples)}</span><span class="zone-hint">Drop an idea here to test fit</span>
+      (c) => `<div class="zone" data-zone="company:${c.id}" title="Drop an idea here to test novelty and fit">
+        <b>${esc(c.label)}</b><span class="muted">${esc(c.examples)}</span>
       </div>`,
     )
     .join("");
+  const n = DOMAIN.levels.length;
+  $("#level-scale").innerHTML = `
+    <div class="scale-bar">${DOMAIN.levels.map((l, i) => `<span style="--lvl: var(--l${i + 1})" title="L${i + 1}: ${esc(l.label)}">L${i + 1}</span>`).join("")}</div>
+    <div class="scale-ends muted"><span>${esc(DOMAIN.levels[0].label)}</span><span>${esc(DOMAIN.levels[n - 1].label)}</span></div>`;
 }
 
 let resizeTimer = null;
@@ -736,14 +829,31 @@ render();
 renderStatus();
 loadStatus().then(renderStatus);
 
-try {
-  if (!localStorage.getItem("petri-help-seen")) {
-    openModal("#help-modal");
-    localStorage.setItem("petri-help-seen", "1");
+function showHelpOnce() {
+  try {
+    if (!localStorage.getItem("petri-help-seen")) {
+      openModal("#help-modal");
+      localStorage.setItem("petri-help-seen", "1");
+    }
+  } catch {
+    /* storage unavailable */
   }
-} catch {
-  /* storage unavailable */
 }
 
+// Every time the app opens: ask for the camera first, then (first visit only) show the gesture guide.
+askForCamera().then(async (yes) => {
+  if (yes) await startCamera();
+  else cameraDeclined();
+  showHelpOnce();
+});
+
 // Exposed for the in-browser tests and for debugging in the console.
-window.petri = { state, board, tracker, render, actions: { seedIdeas, addHumanIdea, mutate, crossover, refine, envtest, prototype, reject, vote }, drag: { beginDrag, moveDrag, endDrag } };
+window.petri = {
+  state,
+  board,
+  tracker,
+  render,
+  actions: { seedIdeas, addHumanIdea, evolve, mutate, crossover, refine, envtest, prototype, reject, vote },
+  drag: { beginDrag, moveDrag, endDrag },
+  camera: { askForCamera, answerCamera, startCamera },
+};

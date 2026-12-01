@@ -19,6 +19,7 @@
       import * as G from "../js/gestures.js";
       import * as C from "../js/core.js";
       import { DOMAIN, GENE_KEYS } from "../js/domain.js";
+      import { buildPdfDoc, pdfSafe } from "../js/pdf.js";
 
       const results = [];
       function test(name, fn) {
@@ -76,14 +77,42 @@
         eq([0.9, 0.4, 0.3, 0.45, 0.49, 0.55, 0.4, 0.2].map((r) => p.update(r)), [null, null, "start", null, null, "end", null, "start"]);
       });
       const near = (p, x, y) => ok(Math.abs(p.x - x) < 1e-6 && Math.abs(p.y - y) < 1e-6, `expected (${x}, ${y}), got ${JSON.stringify(p)}`);
-      test("mapToScreen mirrors x and crops margins", () => {
-        near(G.mapToScreen(0.85, 0.1, 1000, 800), 0, 0);
-        near(G.mapToScreen(0.15, 0.8, 1000, 800), 1000, 800);
-        near(G.mapToScreen(0.5, 0.45, 1000, 800), 500, 400);
+      test("coverLayout covers the viewport without distortion", () => {
+        for (const [vw, vh, W, H] of [[1280, 720, 1536, 730], [640, 480, 1536, 730], [1280, 720, 375, 812]]) {
+          const L = G.coverLayout(vw, vh, W, H);
+          ok(L.left <= 0 && L.top <= 0, `starts off-screen for ${vw}x${vh} on ${W}x${H}`);
+          ok(L.left + L.width >= W - 1e-6 && L.top + L.height >= H - 1e-6, `covers ${W}x${H}`);
+          ok(Math.abs(L.width / L.height - vw / vh) < 1e-9, "keeps the camera's aspect ratio");
+          ok(Math.abs(L.left + L.width / 2 - W / 2) < 1e-6, "centred horizontally");
+        }
       });
-      test("mapToScreen clamps points outside the frame", () => {
-        eq(G.mapToScreen(0.99, 0.99, 100, 100), { x: 0, y: 100 });
-        eq(G.mapToScreen(0.5, 0.5, 100, 100, { mirror: false, left: 0, right: 0, top: 0, bottom: 0 }), { x: 50, y: 50 });
+      test("coverLayout crops more from the bottom of the frame than the top", () => {
+        const L = G.coverLayout(1280, 720, 1536, 730);
+        const hiddenTop = -L.top;
+        const hiddenBottom = L.top + L.height - 730;
+        ok(hiddenBottom > hiddenTop, `bottom ${hiddenBottom.toFixed(0)} > top ${hiddenTop.toFixed(0)}`);
+      });
+      test("videoToScreen mirrors x and matches the drawn video", () => {
+        const L = G.coverLayout(640, 480, 640, 480, { zoom: 1 });
+        eq(L.left, 0);
+        eq(L.top, 0);
+        near(G.videoToScreen(0.25, 0.5, L), 480, 240);
+        near(G.videoToScreen(0.25, 0.5, L, { mirror: false }), 160, 240);
+        const Z = G.coverLayout(1280, 720, 1536, 730);
+        near(G.videoToScreen(0.5, 0.5, Z, { clamp: false }), 768, Z.top + Z.height / 2);
+      });
+      test("videoToScreen clamps the cursor to the viewport", () => {
+        const L = G.coverLayout(1280, 720, 1000, 600);
+        eq(G.videoToScreen(0.999, 0.999, L), { x: 0, y: 600 });
+        eq(G.videoToScreen(0.001, 0.001, L), { x: 1000, y: 0 });
+      });
+      test("evolveTarget steps one level and stops at the ends", () => {
+        eq(G.evolveTarget(2, "up"), 3);
+        eq(G.evolveTarget(2, "down"), 1);
+        eq(G.evolveTarget(3, "side"), 3);
+        eq(G.evolveTarget(5, "up"), null);
+        eq(G.evolveTarget(1, "down"), null);
+        eq(G.evolveTarget(5, "side"), 5);
       });
       test("OneEuro smooths jitter on a still hand", () => {
         const f = new G.OneEuro({ minCutoff: 1.2, beta: 0.01 });
@@ -150,19 +179,6 @@
         h.update("Open_Palm", 400);
         eq(h.update("Open_Palm", 900), null);
         eq(h.update("Open_Palm", 1000), "Open_Palm");
-      });
-      test("levelFromRadius maps rings 1-5", () => {
-        eq([0, 0.1, 0.3, 0.31, 0.5, 0.59, 0.67, 0.7, 0.84, 0.9, 1.4].map(G.levelFromRadius), [1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
-      });
-      test("ringBand edges line up with levelFromRadius", () => {
-        for (let l = 1; l <= 5; l++) {
-          const [a, b] = G.ringBand(l);
-          eq(G.levelFromRadius(b), l, `outer edge of ${l}`);
-          if (l > 1) eq(G.levelFromRadius(a + 0.001), l, `just inside ${l}`);
-        }
-      });
-      test("ringMidRadius sits inside its ring", () => {
-        for (let l = 1; l <= 5; l++) eq(G.levelFromRadius(G.ringMidRadius(l)), l, `level ${l}`);
       });
 
       // ---------- core: JSON extraction ----------
@@ -265,6 +281,82 @@
           }
         });
       }
+
+      // ---------- PDF report ----------
+      const SKIP = new Set(["link", "color", "style", "fillColor", "layout", "margin", "widths", "canvas"]);
+      const textOf = (n) =>
+        n == null || typeof n === "boolean" || typeof n === "function"
+          ? ""
+          : Array.isArray(n)
+            ? n.map(textOf).join(" ")
+            : typeof n === "object"
+              ? Object.entries(n).filter(([k]) => !SKIP.has(k)).map(([, v]) => textOf(v)).join(" ")
+              : String(n);
+      const linksOf = (n, out = []) => {
+        if (n && typeof n === "object") {
+          if (typeof n.link === "string") out.push(n.link);
+          for (const v of Object.values(n)) linksOf(v, out);
+        }
+        return out;
+      };
+      const mkIdea = (id, title, up, down, extra = {}) => ({
+        id, title, pitch: "Pays out → fast", genes: { ...sampleIdea.genes }, level: 2, origin: "ai-seed", parents: [], generation: 0,
+        humanText: null, votes: { up, down }, lockedGene: null, history: [], tests: [], prototype: null, ...extra,
+      });
+      const pdfSession = {
+        brief: { customer: "Gig workers", moment: "First job", frustration: "Too rigid" },
+        ideas: [
+          mkIdea("a", "Low votes idea", 0, 2),
+          mkIdea("b", "Top idea", 5, 1, {
+            lockedGene: "risk",
+            tests: [{
+              companyLabel: "Insurtech startup", company: "Lemonade", fit: 4, summary: "Good fit", path: { type: "symbiosis", detail: "partner with a platform" },
+              novelty: { verdict: "new", similar: [] },
+              claims: [{ label: "Evidence", text: "Has many users", source: "https://example.com/a" }, { label: "Assumption", text: "Young adults want it", source: null }],
+            }],
+          }),
+        ],
+        fossils: [{ ...mkIdea("c", "Rejected idea", 0, 0), rejectReason: "flicked away", rejectedAt: "2026-12-01T10:00:00Z" }],
+        log: [{ at: "2026-12-01T10:00:00Z", type: "vote", text: '▲ "Top idea"' }],
+      };
+      test("PDF ranks ideas by net votes", () => {
+        const t = textOf(buildPdfDoc(pdfSession, { mode: "ai", model: "claude-opus-5-5" }));
+        ok(t.indexOf("Top idea") < t.indexOf("Low votes idea"), "Top idea should come first");
+      });
+      test("PDF lists rejected ideas with the reason", () => {
+        const t = textOf(buildPdfDoc(pdfSession, { mode: "ai" }));
+        ok(t.includes("Rejected ideas (1)") && t.includes("flicked away"), t.slice(0, 200));
+      });
+      test("PDF links only sourced evidence and labels every claim", () => {
+        const doc = buildPdfDoc(pdfSession, { mode: "ai" });
+        eq(linksOf(doc.content), ["https://example.com/a"]);
+        const t = textOf(doc);
+        ok(t.includes("Evidence") && t.includes("Assumption") && t.includes("Symbiosis (partnership)"));
+      });
+      test("PDF marks the protected gene and flags demo mode", () => {
+        ok(textOf(buildPdfDoc(pdfSession, { mode: "ai" })).includes("(protected)"));
+        ok(textOf(buildPdfDoc(pdfSession, { mode: "demo" })).includes("Made without AI"));
+        ok(!textOf(buildPdfDoc(pdfSession, { mode: "ai" })).includes("Made without AI"));
+      });
+      test("PDF text has no symbols the PDF font cannot draw", () => {
+        const t = textOf(buildPdfDoc(pdfSession, { mode: "ai" }));
+        ok(!/[→▲▼]/.test(t), "found an unsupported symbol");
+        ok(t.includes("Pays out -> fast") && t.includes('+1 "Top idea"'));
+      });
+      test("PDF process log uses plain step names", () => {
+        const s = { ...pdfSession, log: [{ at: "2026-12-01T10:00:00Z", type: "seed", text: "x" }, { at: "2026-12-01T10:01:00Z", type: "envtest", text: "y" }] };
+        const t = textOf(buildPdfDoc(s, { mode: "ai" }));
+        ok(t.includes("AI ideas") && t.includes("Company test"), "plain names");
+        ok(!/\bseed\b|\benvtest\b/.test(t), "no internal names");
+      });
+      test("pdfSafe swaps arrows and votes, drops emoji, keeps punctuation", () => {
+        eq(pdfSafe('▲ "x" → y ✓ 🔒 ok'), '+1 "x" -> y yes ok');
+        eq(pdfSafe("A × B – “quoted” ₹50 café"), "A × B – “quoted” ₹50 café");
+      });
+      test("PDF handles an empty session", () => {
+        const t = textOf(buildPdfDoc({ brief: pdfSession.brief, ideas: [], fossils: [], log: [] }, { mode: "ai" }));
+        ok(t.includes("No ideas on the canvas yet.") && t.includes("No steps recorded."));
+      });
 
       // ---------- report ----------
       const list = document.getElementById("results");

@@ -4,19 +4,28 @@ A prototype ideation platform where ideas behave like organisms in a petri dish.
 
 **Domain:** insurance for young working adults (20–35). The classroom is where the platform is demonstrated and tested; it is not the domain. To change the domain, edit [public/js/domain.js](public/js/domain.js) (genes, example values, company zones, demo seeds).
 
+## Camera or no camera
+
+Every time the app opens it asks to turn on the camera.
+
+- **Turn on camera:** the live camera image becomes the canvas background, and your hand (with a light skeleton drawn over it) moves the cards. The cursor sits on the fingertip you see on screen.
+- **Not now**, or the browser's permission is denied: you get a blank canvas and use the mouse. The camera can be turned on later from the top bar.
+
+The tools are on the left: add ideas, **Evolve** (Bolder / Tamer / Sideways), company tests and the fossil record. The detail panel opens on the right.
+
 ## What each gesture does
 
 | Ideation step | Hand (webcam) | Mouse |
 |---|---|---|
 | Move / cluster | Pinch a card, move, release | Drag |
-| **Mutate** bolder or tamer | Pinch and move it to an outer or inner ring | Drag across rings |
+| **Mutate** bolder, tamer or sideways | Release it on Bolder, Tamer or Sideways (left) | Drop on Bolder, Tamer or Sideways, or use the buttons in the detail panel |
 | **Breed** (crossover) | Release one card on another | Drop one card on another |
 | **Vote** | Hold 👍 or 👎 near a card | ▲ / ▼ on the card |
 | Open details | Hold an open palm near a card | Click |
-| **Test** novelty and company fit | Release on a company zone | Drop on a company zone |
+| **Test** novelty and company fit | Release on a company (left) | Drop on a company |
 | **Reject** | Flick it away fast | Fling it, or drop on the fossil record |
 
-The board is 5 rings: the centre is conventional and the edge is extreme, so a card's position shows how unconventional it is. In the detail panel you can **lock** the gene that makes an idea original, then **Refine**: the AI makes the idea more feasible without touching that gene. **Prototype sheet** turns an idea into a customer journey, pricing, risks and a first experiment.
+The canvas is blank (no rings or grid), so a card's position means nothing and ideas can be clustered freely. Each card shows its **level**, from L1 Conventional to L5 Extreme. In the detail panel you can **lock** the gene that makes an idea original, then **Refine**: the AI makes the idea more feasible without touching that gene. **Prototype sheet** turns an idea into a customer journey, pricing, risks and a first experiment.
 
 ## How it maps to the brief
 
@@ -24,13 +33,13 @@ The board is 5 rings: the centre is conventional and the edge is extreme, so a c
 |---|---|
 | Defined domain and users | `public/js/domain.js` |
 | Modified ideation technique | Morphological analysis (genes) + far analogies (borrowed genes) + evolution (mutate, breed, select) |
-| Conventional and unconventional ideas | The ring a card sits on; drag outward to push further |
-| Human and AI ideas | "Add ideas" box (typed or spoken) and "Seed ideas" |
+| Conventional and unconventional ideas | The level on each card (L1–L5); drop on Bolder or Tamer to push it further or pull it back |
+| Human and AI ideas | "Add ideas" box (typed or spoken) and "Generate ideas with AI" |
 | Company data / evaluation (Function 2) | Company zones: web search, novelty check, fit, path (direct / symbiosis / adaptation / migration) |
 | Evidence vs assumptions | Every claim is labelled Evidence (with a source), Assumption or Unknown. Unsourced "Evidence" is downgraded automatically |
 | Improve without losing originality | Protected gene + Refine |
 | Partial prototype | Prototype sheet |
-| Documenting the process | **Export .md / .json**: every idea, version history, test, rejected idea and event, ready for the report appendix |
+| Documenting the process | **Export PDF**: a brainstorm report with the brief, a summary, ideas ranked by votes, every idea's genome, tests (Evidence / Assumption / Unknown with sources), prototypes and earlier versions, rejected ideas, and the full process log. **.json** gives the raw data |
 
 ## Run it on Vercel
 
@@ -67,11 +76,12 @@ public/index.html     Page layout
 public/styles.css     Styles (light and dark)
 public/js/domain.js   Domain config: genes, levels, company zones
 public/js/core.js     Prompts, response validation, demo responses (shared by browser and server)
-public/js/gestures.js Pinch detection, smoothing, flick and hold detection, ring geometry
-public/js/hands.js    Webcam + MediaPipe Gesture Recognizer
-public/js/board.js    The dish: rings, cards, hit-testing
+public/js/gestures.js Pinch detection, smoothing, flick and hold detection, camera-to-screen mapping
+public/js/hands.js    Webcam + MediaPipe Gesture Recognizer; draws the camera image as the background
+public/js/board.js    The canvas: cards, free placement, hit-testing
 public/js/app.js      Drag and drop, AI actions, panels
-public/js/store.js    Session state, local saving, Markdown/JSON export
+public/js/store.js    Session state, local saving, JSON export
+public/js/pdf.js      PDF brainstorm report (pdfmake, loaded from the CDN when you export)
 public/js/speech.js   Voice input (Web Speech API)
 tests/index.html      Browser unit tests
 ```

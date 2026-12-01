@@ -1,11 +1,10 @@
-// The petri dish: 5 rings (centre = conventional, edge = extreme) and the idea cards on it.
+// The canvas: a blank area (or the live camera image) with the idea cards on it. A card's position
+// carries no meaning, so people can cluster ideas freely; its level (L1-L5) is shown on the card.
 // All hit-testing uses viewport (client) coordinates, shared by the mouse and hand cursors.
 
 import { DOMAIN } from "./domain.js";
-import { RING_EDGES, levelFromRadius, ringBand, ringMidRadius } from "./gestures.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-const ORIGIN_LABEL = { "ai-seed": "AI seed", human: "Human", crossover: "Child" };
+const ORIGIN_LABEL = { "ai-seed": "AI idea", human: "Human", crossover: "Child" };
 
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -17,11 +16,9 @@ const LOCK_ICON =
 export class Board {
   constructor(el) {
     this.el = el;
-    this.svg = el.querySelector("svg.rings");
     this.layer = el.querySelector(".cards");
-    this.hint = el.querySelector(".ring-hint");
+    this.hint = el.querySelector(".drop-hint");
     this.cardEls = new Map();
-    this.activeRing = null;
     this.resize();
   }
 
@@ -30,45 +27,16 @@ export class Board {
     this.rect = r;
     this.cx = r.left + r.width / 2;
     this.cy = r.top + r.height / 2;
-    // Oval rings fill the board, so wide screens give ideas more room.
+    // Positions are stored relative to the centre and half-size, so cards keep their layout when the window resizes.
     this.Rx = Math.max(110, r.width / 2 - 12);
     this.Ry = Math.max(110, r.height / 2 - 12);
     this.cardW = Math.round(Math.min(190, Math.max(132, Math.min(r.width, r.height) * 0.24)));
     this.el.style.setProperty("--card-w", `${this.cardW}px`);
-    this.drawRings();
   }
 
   get cardH() {
     const first = this.cardEls.values().next().value;
     return first?.offsetHeight || 78;
-  }
-
-  drawRings() {
-    const { width, height } = this.rect;
-    const ox = width / 2;
-    const oy = height / 2;
-    this.svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    this.svg.replaceChildren();
-    for (let lvl = 5; lvl >= 1; lvl--) {
-      const e = document.createElementNS(SVG_NS, "ellipse");
-      e.setAttribute("cx", ox);
-      e.setAttribute("cy", oy);
-      e.setAttribute("rx", this.Rx * RING_EDGES[lvl - 1]);
-      e.setAttribute("ry", this.Ry * RING_EDGES[lvl - 1]);
-      e.setAttribute("class", `ring ring-${lvl}`);
-      e.dataset.level = lvl;
-      this.svg.appendChild(e);
-    }
-    for (let lvl = 1; lvl <= 5; lvl++) {
-      const [inner, outer] = ringBand(lvl);
-      const t = document.createElementNS(SVG_NS, "text");
-      t.setAttribute("x", ox);
-      t.setAttribute("y", lvl === 1 ? oy - this.Ry * outer + 16 : oy - this.Ry * (inner + outer) / 2 + 4);
-      t.setAttribute("class", "ring-label");
-      t.textContent = `${lvl} · ${DOMAIN.levels[lvl - 1].label}`;
-      this.svg.appendChild(t);
-    }
-    if (this.activeRing) this.showRing(this.activeRing);
   }
 
   toClient(pos) {
@@ -79,47 +47,46 @@ export class Board {
     return { nx: (x - this.cx) / this.Rx, ny: (y - this.cy) / this.Ry };
   }
 
-  levelAt(x, y) {
-    const { nx, ny } = this.toNorm(x, y);
-    return levelFromRadius(Math.hypot(nx, ny));
-  }
-
-  angleOf(pos) {
-    return Math.atan2(pos.ny, pos.nx);
-  }
-
   containsPoint(x, y) {
     const r = this.rect;
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   }
 
-  // Finds a spot inside a level's ring where the card does not overlap others, near an optional angle.
-  // If the ring is full, returns the least-crowded spot.
-  placeFor(level, ideas, angleHint) {
-    const [inner, outer] = ringBand(level);
-    const W = this.cardW + 10;
-    const H = this.cardH + 10;
-    const others = ideas.filter((o) => o.pos).map((o) => this.toClient(o.pos));
-    const radii = level === 1 ? [0, 0.12, 0.2, 0.26] : [ringMidRadius(level), inner + (outer - inner) * 0.3, inner + (outer - inner) * 0.7];
-    const start = angleHint ?? Math.random() * Math.PI * 2;
+  // Keeps a card centre far enough from the edges that the whole card stays on the canvas.
+  clampCenter(x, y) {
+    const r = this.rect;
+    const hw = this.cardW / 2 + 6;
+    const hh = this.cardH / 2 + 6;
+    const fit = (v, lo, hi) => (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v)));
+    return { x: fit(x, r.left + hw, r.right - hw), y: fit(y, r.top + hh, r.bottom - hh - 22) };
+  }
+
+  // Finds a free spot for a new card, spiralling out from `near` (default: the centre).
+  // If the canvas is full, returns the least-crowded spot.
+  placeFor(ideas, near = null, excludeId = null) {
+    const W = this.cardW + 14;
+    const H = this.cardH + 14;
+    const others = ideas.filter((o) => o.pos && o.id !== excludeId).map((o) => this.toClient(o.pos));
+    const c = near ? this.toClient(near) : { x: this.cx, y: this.cy };
+    const step = Math.min(W, H) * 0.55;
     let best = null;
     let bestScore = -1;
-    for (const rr of radii) {
-      for (let i = 0; i < 26; i++) {
-        const a = start + Math.ceil(i / 2) * 0.25 * (i % 2 ? 1 : -1);
-        const pos = { nx: rr * Math.cos(a), ny: rr * Math.sin(a) };
-        const p = this.toClient(pos);
+    for (let ring = 0; ring < 16; ring++) {
+      const steps = ring === 0 ? 1 : 6 + ring * 3;
+      for (let i = 0; i < steps; i++) {
+        const a = ring * 0.9 + (i / steps) * Math.PI * 2;
+        // Wider than tall, like the cards and the screen.
+        const p = this.clampCenter(c.x + ring * step * 1.5 * Math.cos(a), c.y + ring * step * Math.sin(a));
         let score = Infinity;
         for (const q of others) score = Math.min(score, Math.max(Math.abs(p.x - q.x) / W, Math.abs(p.y - q.y) / H));
-        if (score >= 1) return pos;
+        if (score >= 1) return this.toNorm(p.x, p.y);
         if (score > bestScore) {
           bestScore = score;
-          best = pos;
+          best = p;
         }
-        if (rr === 0) break;
       }
     }
-    return best;
+    return this.toNorm(best.x, best.y);
   }
 
   render(ideas, { selectedId, pending, dragging }) {
@@ -142,7 +109,7 @@ export class Board {
         el.dataset.sig = sig;
         el.innerHTML = `
           <div class="card-top">
-            <span class="lvl">L${idea.level}</span>
+            <span class="lvl" title="Level ${idea.level}: ${esc(DOMAIN.levels[idea.level - 1].label)}">L${idea.level}</span>
             <span class="origin">${esc(ORIGIN_LABEL[idea.origin] || idea.origin)}</span>
             ${idea.lockedGene ? `<span class="lock" title="Protected gene">${LOCK_ICON}</span>` : ""}
             ${idea.borrowedFrom ? `<span class="borrowed" title="Gene borrowed from ${esc(idea.borrowedFrom)}">↗ ${esc(idea.borrowedFrom)}</span>` : ""}
@@ -235,16 +202,10 @@ export class Board {
     el.classList.add(cls);
   }
 
-  showRing(level, text = "") {
-    this.activeRing = level;
-    for (const c of this.svg.querySelectorAll(".ring")) c.classList.toggle("active", Number(c.dataset.level) === level);
-    if (this.hint) {
-      this.hint.textContent = text;
-      this.hint.hidden = !text;
-    }
-  }
-
-  clearRing() {
-    this.showRing(null, "");
+  // The pill at the top of the canvas that says what dropping the card will do.
+  showHint(text = "") {
+    if (!this.hint) return;
+    this.hint.textContent = text;
+    this.hint.hidden = !text;
   }
 }

@@ -9,6 +9,10 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <!-- With the camera on, its image fills the screen behind the canvas (mirrored, like a mirror). -->
+    <video id="cam-video" class="cam-video" playsinline muted aria-hidden="true"></video>
+    <canvas id="cam-canvas" class="cam-canvas" aria-hidden="true"></canvas>
+
     <header class="topbar">
       <div class="brand">
         <span class="logo" aria-hidden="true"></span>
@@ -22,28 +26,20 @@
         <span id="busy" class="chip busy" hidden></span>
       </div>
       <nav class="top-actions" aria-label="Session">
+        <button id="cam-btn" class="cam-btn" data-state="off" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 6h10a2 2 0 0 1 2 2v1.5l4-2.5v10l-4-2.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/></svg>
+          <span id="cam-label">Turn on camera</span>
+        </button>
         <button id="brief-btn" class="ghost" title="Edit the session brief">Brief</button>
         <button id="help-btn" class="ghost">Gestures</button>
-        <button id="export-md" class="ghost" title="Download the session as Markdown for your report">Export .md</button>
+        <button id="export-pdf" class="ghost" title="Download the brainstorm as a PDF report">Export PDF</button>
         <button id="export-json" class="ghost" title="Download the raw session data">.json</button>
         <button id="reset-btn" class="ghost">New session</button>
       </nav>
     </header>
 
     <main class="layout">
-      <section id="board" class="board" aria-label="Idea canvas">
-        <svg class="rings" aria-hidden="true"></svg>
-        <div class="cards"></div>
-        <div class="ring-hint" hidden></div>
-        <div id="empty-hint" class="empty-hint">
-          <p><b>The dish is empty.</b></p>
-          <p>Press <b>Seed ideas</b> for conventional starters, or add your own idea on the right.</p>
-          <p class="muted">Centre = conventional · edge = extreme. Drag a card outward to make it bolder.</p>
-        </div>
-        <p id="brief-summary" class="brief-summary muted"></p>
-      </section>
-
-      <aside class="rail">
+      <aside class="rail" aria-label="Tools">
         <div class="panel">
           <h2>Add ideas</h2>
           <form id="idea-form" class="idea-form">
@@ -54,11 +50,21 @@
             </button>
             <button type="submit">Add</button>
           </form>
-          <button id="seed-btn" class="primary wide">Seed ideas</button>
+          <button id="seed-btn" class="primary wide" title="The AI suggests a few starter ideas for this brief">Generate ideas with AI</button>
         </div>
 
         <div class="panel">
-          <h2>Test against companies</h2>
+          <h2>Evolve <span class="h2-note">drop a card here</span></h2>
+          <div class="zones evolve">
+            <div class="zone" data-zone="evolve:up" title="Mutate the idea one level bolder"><i aria-hidden="true">▲</i><b>Bolder</b><span class="muted">+1 level</span></div>
+            <div class="zone" data-zone="evolve:down" title="Mutate the idea one level tamer"><i aria-hidden="true">▼</i><b>Tamer</b><span class="muted">−1 level</span></div>
+            <div class="zone" data-zone="evolve:side" title="Change 1-2 genes at the same level"><i aria-hidden="true">↔</i><b>Sideways</b><span class="muted">same level</span></div>
+          </div>
+          <div id="level-scale" class="level-scale" aria-label="Levels"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Company tests <span class="h2-note">drop a card here</span></h2>
           <div id="zones" class="zones"></div>
         </div>
 
@@ -66,16 +72,18 @@
           <b>Fossil record</b>
           <span class="muted"><span id="fossil-count">0</span> rejected · click to restore</span>
         </button>
-
-        <div id="cam-box" class="panel cam-box">
-          <div class="cam-view">
-            <video id="cam-video" playsinline muted></video>
-            <canvas id="cam-canvas"></canvas>
-          </div>
-          <button id="cam-btn" class="wide" data-state="off">Start camera</button>
-          <p id="cam-status" class="muted small">Camera off. Mouse still works.</p>
-        </div>
       </aside>
+
+      <section id="board" class="board" aria-label="Idea canvas">
+        <div class="cards"></div>
+        <div class="drop-hint" hidden></div>
+        <div id="empty-hint" class="empty-hint">
+          <p><b>The canvas is empty.</b></p>
+          <p>Press <b>Generate ideas with AI</b> for a few starter ideas, or add your own idea on the left.</p>
+          <p class="muted">Move cards anywhere to cluster them. Drop one on another to breed them, or on a tool on the left.</p>
+        </div>
+        <p id="brief-summary" class="brief-summary muted"></p>
+      </section>
     </main>
 
     <aside id="detail" class="detail" hidden aria-label="Idea details"></aside>
@@ -85,21 +93,37 @@
     <div id="help-modal" class="modal" hidden>
       <div class="modal-card" role="dialog" aria-labelledby="help-title">
         <h2 id="help-title">How Petri works</h2>
-        <p>Ideas are organisms. Their 8 genes (risk, trigger, payer and so on) mutate and combine. Rings show how unconventional an idea is.</p>
+        <p>Ideas are organisms. Their 8 genes (risk, trigger, payer and so on) mutate and combine. Each card shows its level, from L1 Conventional to L5 Extreme.</p>
         <table class="legend">
           <thead><tr><th>Do this</th><th>With a hand</th><th>With a mouse</th></tr></thead>
           <tbody>
             <tr><td>Move or cluster an idea</td><td>Pinch it, move, release</td><td>Drag</td></tr>
-            <tr><td><b>Mutate</b> it bolder or tamer</td><td>Pinch and move it to an outer or inner ring</td><td>Drag across rings</td></tr>
+            <tr><td><b>Mutate</b> it bolder, tamer or sideways</td><td>Pinch it and release on Bolder, Tamer or Sideways (left)</td><td>Drop on Bolder, Tamer or Sideways</td></tr>
             <tr><td><b>Breed</b> two ideas</td><td>Pinch one and release it on another</td><td>Drop one card on another</td></tr>
             <tr><td><b>Vote</b></td><td>Hold 👍 or 👎 near a card</td><td>▲ / ▼ on the card</td></tr>
             <tr><td>Open details</td><td>Hold an open palm near a card, or pinch-tap it</td><td>Click the card</td></tr>
-            <tr><td><b>Test</b> against companies</td><td>Release it on a company zone</td><td>Drop on a company zone</td></tr>
+            <tr><td><b>Test</b> against companies</td><td>Release it on a company (left)</td><td>Drop on a company</td></tr>
             <tr><td><b>Reject</b></td><td>Flick it away fast</td><td>Fling it, or drop on the fossil record</td></tr>
           </tbody>
         </table>
+        <p class="muted small">Hand tips: keep your hand inside the camera image, about an arm's length away, in good light. The cursor sits between your thumb and index finger.</p>
         <p class="muted small">In the detail panel, lock (🔒) the gene that makes an idea original, then press <b>Refine</b>. The AI makes it more feasible without touching that gene.</p>
         <div class="modal-actions"><button data-close class="primary">Got it</button></div>
+      </div>
+    </div>
+
+    <div id="camera-modal" class="modal" hidden>
+      <div class="modal-card cam-ask" role="dialog" aria-modal="true" aria-labelledby="camera-title" aria-describedby="camera-desc">
+        <div class="cam-ask-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M4 6h10a2 2 0 0 1 2 2v1.5l4-2.5v10l-4-2.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/></svg>
+        </div>
+        <h2 id="camera-title">Turn on the camera?</h2>
+        <p id="camera-desc">Petri tracks your hands so you can pinch, move, breed and flick ideas. The camera image becomes the canvas.</p>
+        <p class="muted small">The video stays on this laptop. Nothing is recorded or uploaded. Without the camera you get a blank canvas and can use the mouse.</p>
+        <div class="modal-actions">
+          <button id="cam-no" class="ghost">Not now</button>
+          <button id="cam-yes" class="primary">Turn on camera</button>
+        </div>
       </div>
     </div>
 

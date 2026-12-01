@@ -1,7 +1,8 @@
 // Webcam hand tracking with MediaPipe Gesture Recognizer, running entirely in the browser.
-// No video leaves the laptop. Emits pointer updates (one per hand) and held gestures.
+// The camera image fills the screen behind the canvas. No video leaves the laptop.
+// Emits pointer updates (one per hand) and held gestures.
 
-import { HoldDetector, LM, PinchState, PointFilter, mapToScreen, pinchPoint, pinchRatio } from "./gestures.js";
+import { HoldDetector, LM, PinchState, PointFilter, coverLayout, pinchPoint, pinchRatio, videoToScreen } from "./gestures.js";
 
 const VERSION = "0.10.14";
 const TASKS_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}/vision_bundle.mjs`;
@@ -17,15 +18,44 @@ const CONNECTIONS = [
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
 ];
 
+function cameraError(err) {
+  const name = err?.name;
+  let message = "Could not start the camera.";
+  let code = "failed";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    message = "Camera access was denied.";
+    code = "denied";
+  } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+    message = "No camera was found.";
+    code = "missing";
+  } else if (name === "NotReadableError") {
+    message = "The camera is being used by another app.";
+    code = "busy";
+  }
+  const e = new Error(message, { cause: err });
+  e.code = code;
+  return e;
+}
+
 export class HandTracker {
   constructor({ video, canvas, onPointer, onPointerLost, onGesture, onStatus }) {
     Object.assign(this, { video, canvas, onPointer, onPointerLost, onGesture, onStatus });
     this.hands = new Map();
     this.running = false;
+    this.starting = false;
     this.recognizer = null;
     this.stream = null;
+    this.layout = null;
     this.lastVideoTime = -1;
     this.loop = this.loop.bind(this);
+    this.updateLayout = this.updateLayout.bind(this);
+    video.addEventListener("loadedmetadata", this.updateLayout);
+    video.addEventListener("resize", this.updateLayout);
+    window.addEventListener("resize", this.updateLayout);
+  }
+
+  get active() {
+    return Boolean(this.stream);
   }
 
   async createRecognizer() {
@@ -47,30 +77,50 @@ export class HandTracker {
     }
   }
 
+  // Asks for the camera first, so the browser's permission prompt appears straight away,
+  // then shows the video while the hand model downloads.
   async start() {
-    if (this.running) return;
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser cannot use the camera. Try Chrome or Edge.");
-    this.onStatus?.("loading");
-    try {
-      if (!this.recognizer) this.recognizer = await this.createRecognizer();
-    } catch (err) {
-      this.onStatus?.("off");
-      throw new Error("Could not load the hand-tracking model. Check your internet connection.", { cause: err });
+    if (this.running || this.starting) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const e = new Error("This browser can't use the camera here. Use Chrome or Edge on an https:// or localhost address.");
+      e.code = "unsupported";
+      throw e;
     }
+    this.starting = true;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-        audio: false,
-      });
-    } catch (err) {
-      this.onStatus?.("off");
-      throw new Error(err?.name === "NotAllowedError" ? "Camera permission was denied." : "No camera found.", { cause: err });
+      this.onStatus?.("starting");
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+          audio: false,
+        });
+      } catch (err) {
+        this.onStatus?.("off");
+        throw cameraError(err);
+      }
+      this.video.srcObject = this.stream;
+      try {
+        await this.video.play();
+      } catch {
+        /* muted inline video normally plays; the frames still arrive if it does not */
+      }
+      this.updateLayout();
+      this.onStatus?.("loading");
+      try {
+        if (!this.recognizer) this.recognizer = await this.createRecognizer();
+      } catch (err) {
+        this.stop();
+        const e = new Error("Could not load the hand-tracking model. Check your internet connection.", { cause: err });
+        e.code = "model";
+        throw e;
+      }
+      if (!this.stream) return; // stopped while the model was loading
+      this.running = true;
+      this.onStatus?.("on");
+      requestAnimationFrame(this.loop);
+    } finally {
+      this.starting = false;
     }
-    this.video.srcObject = this.stream;
-    await this.video.play();
-    this.running = true;
-    this.onStatus?.("on");
-    requestAnimationFrame(this.loop);
   }
 
   stop() {
@@ -80,9 +130,18 @@ export class HandTracker {
     this.video.srcObject = null;
     for (const key of this.hands.keys()) this.onPointerLost?.(key);
     this.hands.clear();
-    const ctx = this.canvas.getContext("2d");
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.canvas.getContext("2d").clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.onStatus?.("off");
+  }
+
+  // Sizes the video to cover the viewport. The hand cursor uses the same layout.
+  updateLayout() {
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (!vw || !vh) return;
+    this.layout = coverLayout(vw, vh, window.innerWidth, window.innerHeight);
+    const { left, top, width, height } = this.layout;
+    Object.assign(this.video.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
   }
 
   loop() {
@@ -90,6 +149,8 @@ export class HandTracker {
     requestAnimationFrame(this.loop);
     if (this.video.readyState < 2 || this.video.currentTime === this.lastVideoTime) return;
     this.lastVideoTime = this.video.currentTime;
+    if (!this.layout) this.updateLayout();
+    if (!this.layout) return;
     const now = performance.now();
     let result;
     try {
@@ -105,8 +166,7 @@ export class HandTracker {
     const seen = new Set();
     const landmarks = result.landmarks || [];
     const handedness = result.handedness || result.handednesses || [];
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const layout = this.layout;
 
     landmarks.forEach((lm, i) => {
       let key = `hand-${handedness[i]?.[0]?.categoryName || i}`;
@@ -121,11 +181,11 @@ export class HandTracker {
       hand.lastSeen = now;
 
       const p = pinchPoint(lm);
-      const point = hand.filter.filter(mapToScreen(p.x, p.y, w, h), now);
+      const point = hand.filter.filter(videoToScreen(p.x, p.y, layout), now);
       const pinchEvent = hand.pinch.update(pinchRatio(lm));
       const top = result.gestures?.[i]?.[0];
       const gesture = top && top.score > 0.6 ? top.categoryName : "None";
-      const palm = mapToScreen(lm[LM.MIDDLE_MCP].x, lm[LM.MIDDLE_MCP].y, w, h);
+      const palm = videoToScreen(lm[LM.MIDDLE_MCP].x, lm[LM.MIDDLE_MCP].y, layout);
 
       let holdProgress = 0;
       if (hand.pinch.active) {
@@ -156,29 +216,34 @@ export class HandTracker {
     }
   }
 
+  // Draws a light hand skeleton over the video, lined up with the hand you see.
   draw(result) {
     const c = this.canvas;
     const ctx = c.getContext("2d");
-    if (c.width !== c.clientWidth || c.height !== c.clientHeight) {
-      c.width = c.clientWidth;
-      c.height = c.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(window.innerWidth * dpr);
+    const h = Math.round(window.innerHeight * dpr);
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
     }
-    ctx.clearRect(0, 0, c.width, c.height);
-    const X = (p) => (1 - p.x) * c.width; // mirrored, like the video preview
-    const Y = (p) => p.y * c.height;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    const at = (p) => videoToScreen(p.x, p.y, this.layout, { clamp: false });
     ctx.lineWidth = 2;
     for (const lm of result.landmarks || []) {
-      ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      const pts = lm.map(at);
+      ctx.strokeStyle = "rgba(255,255,255,0.7)";
       ctx.beginPath();
       for (const [a, b] of CONNECTIONS) {
-        ctx.moveTo(X(lm[a]), Y(lm[a]));
-        ctx.lineTo(X(lm[b]), Y(lm[b]));
+        ctx.moveTo(pts[a].x, pts[a].y);
+        ctx.lineTo(pts[b].x, pts[b].y);
       }
       ctx.stroke();
       ctx.fillStyle = "#19c2a0";
-      for (const p of lm) {
+      for (const p of pts) {
         ctx.beginPath();
-        ctx.arc(X(p), Y(p), 2.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
         ctx.fill();
       }
     }

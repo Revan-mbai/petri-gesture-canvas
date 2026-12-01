@@ -106,16 +106,24 @@ export class PointFilter {
   }
 }
 
-// Map normalised camera coordinates (0-1) to viewport pixels.
-// The camera image is mirrored so moving your hand right moves the cursor right.
-// Margins crop the edges of the camera frame, which hands rarely reach comfortably.
-export function mapToScreen(nx, ny, width, height, opts = {}) {
-  const { mirror = true, left = 0.15, right = 0.15, top = 0.1, bottom = 0.2 } = opts;
-  const x0 = mirror ? 1 - nx : nx;
-  const x = (x0 - left) / (1 - left - right);
-  const y = (ny - top) / (1 - top - bottom);
-  const clamp = (v) => Math.min(1, Math.max(0, v));
-  return { x: clamp(x) * width, y: clamp(y) * height };
+// Where the camera image is drawn: it covers the whole viewport (no distortion), zoomed in a little so
+// the frame edges, which hands rarely reach comfortably, fall off-screen. anchorY < 0.5 crops more from
+// the bottom of the frame (desk, torso) than from the top.
+export function coverLayout(videoW, videoH, viewW, viewH, { zoom = 1.25, anchorY = 0.4 } = {}) {
+  const s = Math.max(viewW / videoW, viewH / videoH) * zoom;
+  const width = videoW * s;
+  const height = videoH * s;
+  return { left: (viewW - width) / 2, top: (viewH - height) * anchorY, width, height, viewW, viewH };
+}
+
+// Map normalised camera coordinates (0-1) to viewport pixels using the same layout as the video,
+// so the hand cursor sits on the fingertip you see on screen. The image is mirrored, so moving your
+// hand right moves the cursor right. clamp keeps the cursor inside the viewport.
+export function videoToScreen(nx, ny, layout, { mirror = true, clamp = true } = {}) {
+  const x = layout.left + (mirror ? 1 - nx : nx) * layout.width;
+  const y = layout.top + ny * layout.height;
+  if (!clamp) return { x, y };
+  return { x: Math.min(layout.viewW, Math.max(0, x)), y: Math.min(layout.viewH, Math.max(0, y)) };
 }
 
 // Velocity of the last `windowMs` of a drag, in px/s. samples: [{t, x, y}] in time order.
@@ -175,23 +183,9 @@ export class HoldDetector {
   }
 }
 
-// Board geometry: 5 oval rings. r is the distance from the centre divided by the outer radius.
-// The inner rings are wider than an even split so conventional ideas have room to sit side by side.
-export const RING_EDGES = [0.3, 0.5, 0.67, 0.84, 1.0];
-
-const clampLevel = (level) => Math.min(5, Math.max(1, Math.round(level)));
-
-export function levelFromRadius(r) {
-  for (let i = 0; i < RING_EDGES.length; i++) if (r <= RING_EDGES[i] + 1e-9) return i + 1;
-  return 5;
-}
-
-export function ringBand(level) {
-  const l = clampLevel(level);
-  return [l === 1 ? 0 : RING_EDGES[l - 2], RING_EDGES[l - 1]];
-}
-
-export function ringMidRadius(level) {
-  const [inner, outer] = ringBand(level);
-  return clampLevel(level) === 1 ? 0.16 : (inner + outer) / 2;
+// Target level for the Bolder / Tamer / Sideways tools. Returns null when the idea is already at the limit.
+export function evolveTarget(level, dir) {
+  if (dir === "side") return level;
+  const next = level + (dir === "up" ? 1 : -1);
+  return next < 1 || next > 5 ? null : next;
 }

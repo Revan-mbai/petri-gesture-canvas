@@ -255,17 +255,39 @@ textarea {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+  align-items: center;
+}
+.cam-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.cam-btn[data-state="off"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.cam-btn[data-state="starting"],
+.cam-btn[data-state="loading"] {
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
 /* ---------- layout ---------- */
+/* Tools on the left, canvas on the right. */
+.topbar,
+.layout {
+  position: relative;
+  z-index: 1;
+}
 .layout {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 300px;
+  grid-template-columns: 300px 1fr;
 }
 .rail {
-  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
   background: var(--surface);
   padding: 14px;
   overflow-y: auto;
@@ -275,6 +297,13 @@ textarea {
 }
 .panel {
   display: block;
+}
+.h2-note {
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  margin-left: 4px;
 }
 .idea-form {
   display: flex;
@@ -309,9 +338,24 @@ textarea {
   background: var(--surface-2);
   transition: border-color 0.15s, background 0.15s, transform 0.15s;
 }
-.zone .zone-hint {
+.zones.evolve {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.zones.evolve .zone {
+  align-items: center;
+  text-align: center;
+  padding: 10px 4px;
+}
+.zones.evolve .zone i {
+  font-style: normal;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--accent);
+}
+.zones.evolve .zone span {
   font-size: 11px;
-  color: var(--muted);
 }
 .zone.target {
   border-color: var(--accent);
@@ -328,96 +372,86 @@ textarea {
   background: color-mix(in srgb, var(--danger) 12%, var(--surface));
 }
 
+.level-scale {
+  margin-top: 10px;
+}
+.scale-bar {
+  display: flex;
+  gap: 3px;
+}
+.scale-bar span {
+  flex: 1;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--lvl);
+  border-top: 4px solid var(--lvl);
+  border-radius: 2px;
+  padding-top: 2px;
+}
+.scale-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
 /* ---------- camera ---------- */
-.cam-view {
-  position: relative;
-  aspect-ratio: 4 / 3;
-  border-radius: var(--radius);
-  overflow: hidden;
-  background: repeating-linear-gradient(45deg, var(--surface-2) 0 8px, var(--bg) 8px 16px);
+/* The video is sized and placed by hands.js (coverLayout) so the hand cursor lines up with the hand you see. */
+.cam-video,
+.cam-canvas {
+  position: fixed;
+  z-index: 0;
+  pointer-events: none;
   display: none;
 }
-.cam-box.on .cam-view {
-  display: block;
+.cam-video {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  transform: scaleX(-1); /* mirrored, so moving your hand right moves it right on screen */
 }
-.cam-view video,
-.cam-view canvas {
-  position: absolute;
+.cam-canvas {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
 }
-.cam-view video {
-  transform: scaleX(-1);
-  opacity: 0.75;
+body.camera-on {
+  background: #000;
 }
-#cam-status {
-  margin: 6px 0 0;
+body.camera-on .cam-video,
+body.camera-on .cam-canvas {
+  display: block;
+}
+body.camera-on .topbar,
+body.camera-on .rail {
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+body.camera-on .board {
+  background: transparent;
+}
+body.camera-on .brief-summary {
+  left: 12px;
+  right: auto;
+  max-width: calc(100% - 24px);
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
 }
 
-/* ---------- board ---------- */
+/* ---------- board (the canvas) ---------- */
+/* Blank: no rings or grid. A card's position means nothing, so ideas can be clustered freely.
+   overflow stays visible so a card being dragged onto a tool on the left is still drawn. */
 .board {
   position: relative;
-  overflow: hidden;
-  background: radial-gradient(circle at center, var(--dish) 0%, var(--bg) 75%);
+  background: var(--dish);
   touch-action: none;
   user-select: none;
 }
-.rings {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-.ring {
-  stroke: var(--line);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 6;
-  transition: fill 0.15s;
-}
-.ring-1 {
-  fill: color-mix(in srgb, var(--l1) 9%, var(--dish));
-}
-.ring-2 {
-  fill: color-mix(in srgb, var(--l2) 7%, var(--dish));
-}
-.ring-3 {
-  fill: color-mix(in srgb, var(--l3) 6%, var(--dish));
-}
-.ring-4 {
-  fill: color-mix(in srgb, var(--l4) 6%, var(--dish));
-}
-.ring-5 {
-  fill: color-mix(in srgb, var(--l5) 5%, var(--dish));
-}
-.ring.active {
-  stroke: var(--accent);
-  stroke-dasharray: none;
-  stroke-width: 2.5;
-}
-.ring-1.active {
-  fill: color-mix(in srgb, var(--l1) 26%, var(--dish));
-}
-.ring-2.active {
-  fill: color-mix(in srgb, var(--l2) 24%, var(--dish));
-}
-.ring-3.active {
-  fill: color-mix(in srgb, var(--l3) 22%, var(--dish));
-}
-.ring-4.active {
-  fill: color-mix(in srgb, var(--l4) 22%, var(--dish));
-}
-.ring-5.active {
-  fill: color-mix(in srgb, var(--l5) 20%, var(--dish));
-}
-.ring-label {
-  fill: var(--muted);
-  font-size: 11px;
-  text-anchor: middle;
-  letter-spacing: 0.04em;
-}
-.ring-hint {
+.drop-hint {
   position: absolute;
   left: 50%;
   top: 12px;
@@ -643,15 +677,15 @@ textarea {
 }
 
 /* ---------- detail panel ---------- */
-/* Opens on the left so the company zones and fossil record on the right stay droppable. */
+/* Opens on the right so the tools on the left stay droppable. */
 .detail {
   position: fixed;
-  left: 0;
+  right: 0;
   top: 56px;
   bottom: 0;
   width: min(380px, 100%);
   background: var(--surface);
-  border-right: 1px solid var(--line);
+  border-left: 1px solid var(--line);
   box-shadow: var(--shadow);
   padding: 14px 16px 24px;
   overflow-y: auto;
@@ -830,6 +864,23 @@ textarea {
   gap: 8px;
   margin-top: 14px;
 }
+.cam-ask {
+  width: min(440px, 100%);
+  text-align: center;
+}
+.cam-ask .modal-actions {
+  justify-content: center;
+}
+.cam-ask-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 10px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
 .legend {
   width: 100%;
   border-collapse: collapse;
@@ -918,11 +969,12 @@ textarea {
     grid-template-columns: 1fr;
   }
   .board {
+    order: -1; /* canvas first, tools underneath */
     height: 70vh;
     min-height: 420px;
   }
   .rail {
-    border-left: 0;
+    border-right: 0;
     border-top: 1px solid var(--line);
     overflow: visible;
   }
@@ -933,7 +985,7 @@ textarea {
     top: auto;
     height: 70vh;
     width: 100%;
-    border-right: 0;
+    border-left: 0;
     border-top: 1px solid var(--line);
   }
   .card {
