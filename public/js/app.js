@@ -5,10 +5,10 @@ import { Board, esc } from "./board.js";
 import { HandTracker } from "./hands.js";
 import { evolveTarget, isFlick } from "./gestures.js";
 import { callPetri, loadStatus, setAccessCode, status } from "./api.js";
-import { PATH_LABEL } from "./core.js";
+import { MAX_TRANSCRIPT_CHARS, PATH_LABEL, SUGGEST_MAX_IDEAS } from "./core.js";
 import { exportPdf } from "./pdf.js";
 import * as store from "./store.js";
-import { listenOnce, speechSupported } from "./speech.js";
+import { CLOSE_DETAILS, listen, removeCloseDetails, speechSupported, watchFor } from "./speech.js";
 
 const { state } = store;
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -28,6 +28,19 @@ function render() {
   $("#fossil-count").textContent = state.fossils.length;
   $("#empty-hint").hidden = state.ideas.length > 0;
   renderDetail();
+  fadeCardsUnderDetail();
+  scheduleSuggestions();
+}
+
+// The details panel is see-through over the camera image; cards behind it are faded so their text
+// does not clash with the panel's.
+function fadeCardsUnderDetail() {
+  const panel = $("#detail");
+  const r = panel.hidden ? null : panel.getBoundingClientRect();
+  for (const el of board.cardEls.values()) {
+    const c = el.getBoundingClientRect();
+    el.classList.toggle("under-panel", Boolean(r) && c.right > r.left && c.left < r.right && c.bottom > r.top && c.top < r.bottom);
+  }
 }
 
 function renderStatus() {
@@ -48,12 +61,17 @@ function renderDetail() {
   const idea = selectedId ? store.getIdea(selectedId) : null;
   if (!idea) {
     panel.hidden = true;
+    syncCloseListener();
     return;
   }
   panel.hidden = false;
+  syncCloseListener();
   const busy = pending.has(idea.id);
   const titleOf = (id) => store.findAnywhere(id)?.title || "(removed)";
-  const sig = JSON.stringify([idea, busy]);
+  const voiceHint = closeVoice.blocked
+    ? ""
+    : `<p class="voice-close small">🎙 Say “close details” to close</p>`;
+  const sig = JSON.stringify([idea, busy, voiceHint]);
   if (panel.dataset.sig === sig) return;
   panel.dataset.sig = sig;
 
@@ -103,9 +121,10 @@ function renderDetail() {
 
   panel.innerHTML = `
     <div class="detail-head">
-      <span class="lvl" style="--lvl: var(--l${idea.level})">L${idea.level} · ${esc(DOMAIN.levels[idea.level - 1].label)}</span>
+      <span><b class="num">#${idea.num}</b> <span class="lvl" style="--lvl: var(--l${idea.level})">L${idea.level} · ${esc(DOMAIN.levels[idea.level - 1].label)}</span></span>
       <button class="icon" data-act="close" aria-label="Close">✕</button>
     </div>
+    ${voiceHint}
     <h3>${esc(idea.title)}</h3>
     ${idea.pitch ? `<p>${esc(idea.pitch)}</p>` : ""}
     ${idea.lastNote ? `<p class="muted">Last change: ${esc(idea.lastNote)}</p>` : ""}
@@ -128,7 +147,10 @@ function renderDetail() {
     <p class="muted small">Lock one gene to protect the idea's originality when you refine it.</p>
     ${proto ? `<h4>Prototype</h4>${proto}` : ""}
     <h4>Company tests</h4>
-    ${tests || '<p class="muted small">Drop the card on a company on the left to test novelty and fit.</p>'}
+    <div class="test-actions">${DOMAIN.companies
+      .map((c) => `<button data-test="${c.id}" ${busy ? "disabled" : ""} title="Test novelty and fit with a ${esc(c.label.toLowerCase())} (e.g. ${esc(c.examples)})">${esc(c.label)}</button>`)
+      .join("")}</div>
+    ${tests || '<p class="muted small">Pick a company type to check whether the idea is new and which real company could host it. Web research takes up to a minute.</p>'}
     ${history ? `<h4>Earlier versions</h4><ul class="history">${history}</ul>` : ""}
   `;
 }
@@ -136,6 +158,38 @@ function renderDetail() {
 function selectIdea(id) {
   selectedId = id;
   render();
+}
+
+// "Close details" by voice. While the details panel is open (and the mic button is not in use), a
+// background listener waits for the phrase, so the panel can be closed hands-free. It stops when the
+// panel closes. If the microphone is blocked it gives up for this session and the hint is hidden.
+const closeVoice = { stop: null, blocked: !speechSupported() };
+
+function closeDetailsByVoice() {
+  if (!selectedId) return;
+  selectIdea(null);
+  toast("Details closed.", { ms: 2000 });
+}
+
+function syncCloseListener() {
+  const want = Boolean(selectedId) && !closeVoice.blocked && !stopListening;
+  if (want && !closeVoice.stop) {
+    try {
+      closeVoice.stop = watchFor(CLOSE_DETAILS, {
+        onMatch: closeDetailsByVoice,
+        onError: () => {
+          closeVoice.stop = null;
+          closeVoice.blocked = true;
+          renderDetail();
+        },
+      });
+    } catch {
+      closeVoice.blocked = true;
+    }
+  } else if (!want && closeVoice.stop) {
+    closeVoice.stop();
+    closeVoice.stop = null;
+  }
 }
 
 // ---------- toasts & modals ----------
@@ -353,7 +407,7 @@ function dropTargetAt(x, y, dragId) {
   for (const z of document.querySelectorAll("[data-zone]")) {
     const r = z.getBoundingClientRect();
     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-      const [type, arg] = z.dataset.zone.split(":"); // "evolve:up", "company:insurtech", "fossil"
+      const [type, arg] = z.dataset.zone.split(":"); // "evolve:up", "fossil"
       return { type, arg, el: z };
     }
   }
@@ -406,7 +460,6 @@ function moveDrag(key, x, y) {
 function dropHint(t, idea) {
   if (!t || !idea) return "";
   if (t.type === "card") return "Drop to breed these two ideas";
-  if (t.type === "company") return "Drop to test novelty and company fit";
   if (t.type === "fossil") return "Drop to reject";
   if (t.type === "evolve") {
     if (t.arg === "side") return "Drop to mutate sideways (same level)";
@@ -417,7 +470,9 @@ function dropHint(t, idea) {
   return "";
 }
 
-function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
+// placeOnly: the hand was lost mid-drag. Leave the card where it was last seen and skip drop actions,
+// so a tracking blink never breeds, tests or rejects an idea by accident.
+function endDrag(key, x, y, { cancel = false, clickSelects = true, placeOnly = false } = {}) {
   const d = drags.get(key);
   if (!d) return;
   drags.delete(key);
@@ -428,6 +483,17 @@ function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
   const idea = store.getIdea(d.id);
   if (!idea) return render();
 
+  if (placeOnly) {
+    const cx = x - d.dx;
+    const cy = y - d.dy;
+    if (d.moved && board.containsPoint(cx, cy)) {
+      const c = board.clampCenter(cx, cy);
+      idea.pos = board.toNorm(c.x, c.y);
+      store.save();
+    } else idea.pos = d.start;
+    return render();
+  }
+
   if (cancel || !d.moved) {
     idea.pos = d.start;
     render();
@@ -437,11 +503,6 @@ function endDrag(key, x, y, { cancel = false, clickSelects = true } = {}) {
   if (target?.type === "fossil") {
     idea.pos = d.start;
     return reject(d.id, "dropped in the fossil bin");
-  }
-  if (target?.type === "company") {
-    idea.pos = d.start;
-    render();
-    return envtest(d.id, target.arg);
   }
   if (target?.type === "evolve") {
     idea.pos = d.start;
@@ -505,6 +566,15 @@ function cursorFor(key) {
 
 const GESTURE_TEXT = { Thumb_Up: "▲ vote", Thumb_Down: "▼ vote", Open_Palm: "open details" };
 const hovered = new Map();
+const lastHandPos = new Map();
+const taps = new Map(); // hand key -> button being pinch-tapped
+// A pinch grabs the card under the cursor, or the nearest one within this many pixels.
+const GRAB_SLACK_PX = 40;
+// Panels float above the canvas: a pinch over one is meant for the panel, not for a card behind it.
+const PANEL_SELECTOR = "#detail, .rail, .topbar, .modal, .toasts";
+const overPanel = (x, y) => Boolean(document.elementFromPoint(x, y)?.closest(PANEL_SELECTOR));
+const cardNear = (x, y) => (overPanel(x, y) ? null : board.cardAt(x, y) || board.nearestCard(x, y, GRAB_SLACK_PX));
+const buttonAt = (x, y) => document.elementFromPoint(x, y)?.closest("button:not(:disabled)") || null;
 
 function onHandPointer({ key, x, y, pinching, pinchEvent, gesture, holdProgress }) {
   const el = cursorFor(key);
@@ -512,17 +582,33 @@ function onHandPointer({ key, x, y, pinching, pinchEvent, gesture, holdProgress 
   el.classList.toggle("pinching", pinching);
   el.style.setProperty("--hold", holdProgress);
   el.querySelector(".glabel").textContent = !pinching && GESTURE_TEXT[gesture] ? GESTURE_TEXT[gesture] : "";
+  lastHandPos.set(key, { x, y });
 
   if (pinchEvent === "start") {
-    const id = board.cardAt(x, y);
+    const id = cardNear(x, y);
     if (id) beginDrag(key, id, x, y);
+    else {
+      // Pinch-tap: a quick pinch and release on a button presses it.
+      const btn = buttonAt(x, y);
+      if (btn) {
+        btn.classList.add("hand-press");
+        taps.set(key, { btn, x, y, t: performance.now() });
+      }
+    }
   } else if (pinchEvent === "end") {
     if (drags.has(key)) endDrag(key, x, y);
+    const tap = taps.get(key);
+    if (tap) {
+      taps.delete(key);
+      tap.btn.classList.remove("hand-press");
+      const quick = performance.now() - tap.t < 1500 && Math.hypot(x - tap.x, y - tap.y) < 45;
+      if (quick && buttonAt(x, y) === tap.btn) tap.btn.click();
+    }
   } else if (drags.has(key)) {
     moveDrag(key, x, y);
   }
 
-  const over = drags.has(key) ? null : board.cardAt(x, y);
+  const over = drags.has(key) ? null : cardNear(x, y);
   const prev = hovered.get(key);
   if (prev !== over) {
     if (prev) board.cardEls.get(prev)?.classList.remove("hover");
@@ -532,7 +618,11 @@ function onHandPointer({ key, x, y, pinching, pinchEvent, gesture, holdProgress 
 }
 
 function onHandLost(key) {
-  if (drags.has(key)) endDrag(key, 0, 0, { cancel: true });
+  const last = lastHandPos.get(key);
+  if (drags.has(key)) endDrag(key, last?.x ?? 0, last?.y ?? 0, last ? { placeOnly: true } : { cancel: true });
+  lastHandPos.delete(key);
+  taps.get(key)?.btn.classList.remove("hand-press");
+  taps.delete(key);
   const prev = hovered.get(key);
   if (prev) board.cardEls.get(prev)?.classList.remove("hover");
   hovered.delete(key);
@@ -541,7 +631,8 @@ function onHandLost(key) {
 }
 
 function onHandGesture({ type, dir, x, y }) {
-  const id = board.nearestCard(x, y, 160);
+  if (overPanel(x, y)) return;
+  const id = board.cardAt(x, y) || board.nearestCard(x, y, 90);
   if (!id) return;
   if (type === "vote") vote(id, dir);
   else selectIdea(id);
@@ -560,6 +651,19 @@ function onCameraStatus(s) {
   btn.title = s === "off" ? "Track your hands with the camera" : s === "on" ? "The mouse keeps working without the camera" : "";
   $("#cam-label").textContent = CAM_LABEL[s] || CAM_LABEL.off;
   document.body.classList.toggle("camera-on", s === "loading" || s === "on");
+  if (s !== "on") $("#track-chip").hidden = true;
+}
+
+// Live tracking speed in the top bar. Under ~15 frames a second gestures feel laggy.
+function onTrackingStats({ fps, inferMs, delegate }) {
+  const chip = $("#track-chip");
+  chip.hidden = !tracker.running;
+  const slow = fps < 15;
+  chip.dataset.slow = String(slow);
+  chip.textContent = `Hands ${fps} fps${delegate === "CPU" ? " · CPU" : ""}`;
+  chip.title = `Hand tracking: ${fps} frames a second, ${inferMs} ms per frame on the ${delegate === "CPU" ? "processor (no graphics acceleration)" : "graphics chip"}.${
+    slow ? " Slow: close other tabs and apps, use Chrome or Edge with hardware acceleration on, and add light so the camera can keep a fast frame rate." : ""
+  }`;
 }
 
 const tracker = new HandTracker({
@@ -569,6 +673,7 @@ const tracker = new HandTracker({
   onPointerLost: onHandLost,
   onGesture: onHandGesture,
   onStatus: onCameraStatus,
+  onStats: onTrackingStats,
 });
 
 async function startCamera() {
@@ -629,34 +734,152 @@ $("#idea-form").addEventListener("submit", (e) => {
   addHumanIdea(text);
 });
 
+// Voice: talk for as long as you like; recording stops after 10 s without new words, or when the mic
+// is pressed again. The AI then reads the whole transcript and carries it out on the canvas.
+const SILENCE_MS = 10000;
 const micBtn = $("#mic-btn");
+const voiceBox = $("#voice-live");
+const voiceText = $("#voice-text");
+const voiceStatus = $("#voice-status");
 let stopListening = null;
+
+function showVoice(text, statusText) {
+  voiceBox.hidden = false;
+  if (text != null) {
+    voiceText.textContent = text || "…";
+    voiceText.scrollTop = voiceText.scrollHeight;
+  }
+  if (statusText != null) voiceStatus.textContent = statusText;
+}
+
+function setMicListening(on) {
+  micBtn.classList.toggle("listening", on);
+  micBtn.setAttribute("aria-pressed", String(on));
+  micBtn.title = on ? "Stop and use what was heard" : "Talk: describe ideas or say what to do";
+}
+
 if (!speechSupported()) {
   micBtn.disabled = true;
   micBtn.title = "Voice input needs Chrome or Edge";
 }
+
 micBtn.addEventListener("click", () => {
   if (stopListening) return stopListening();
-  micBtn.classList.add("listening");
-  micBtn.setAttribute("aria-pressed", "true");
-  ideaInput.placeholder = "Listening… say your idea";
-  stopListening = listenOnce({
-    onInterim: (t) => {
-      ideaInput.value = t;
-    },
-    onFinal: (t) => {
-      ideaInput.value = "";
-      addHumanIdea(t);
-    },
-    onError: (err) => toast(err === "not-allowed" ? "Microphone permission was denied." : `Voice input stopped (${err}).`, { kind: "error" }),
-    onEnd: () => {
-      stopListening = null;
-      micBtn.classList.remove("listening");
-      micBtn.setAttribute("aria-pressed", "false");
-      ideaInput.placeholder = "Type an idea, or press the mic and say it";
-    },
-  });
+  // Only one recognition can run at a time: pause the "close details" listener while dictating.
+  if (closeVoice.stop) {
+    closeVoice.stop();
+    closeVoice.stop = null;
+  }
+  setMicListening(true);
+  showVoice("", "Listening… stops after 10 s of silence, or press the mic again.");
+  let closedByVoice = false;
+  const finish = () => {
+    stopListening = null;
+    setMicListening(false);
+    syncCloseListener();
+  };
+  try {
+    stopListening = listen({
+      silenceMs: SILENCE_MS,
+      onUpdate: (t) => {
+        // "Close details" acts at once instead of waiting for the AI.
+        if (!closedByVoice && CLOSE_DETAILS.test(t)) {
+          closedByVoice = true;
+          closeDetailsByVoice();
+          // If that was all they said, stop listening straight away.
+          if (!removeCloseDetails(t)) stopListening?.();
+        }
+        showVoice(removeCloseDetails(t), null);
+      },
+      onTick: (left) => {
+        if (left <= 5000) showVoice(null, `No words heard: stopping in ${Math.ceil(left / 1000)} s…`);
+        else showVoice(null, "Listening… stops after 10 s of silence, or press the mic again.");
+      },
+      onError: (err) =>
+        toast(err === "not-allowed" || err === "service-not-allowed" ? "Microphone permission was denied." : `Voice input stopped (${err}).`, { kind: "error" }),
+      onDone: (said) => {
+        finish();
+        const text = removeCloseDetails(said);
+        if (!text) {
+          voiceBox.hidden = true;
+          if (!closedByVoice) toast("I didn't hear anything. Press the mic and try again.");
+          return;
+        }
+        interpretSpeech(text);
+      },
+    });
+  } catch (err) {
+    finish();
+    voiceBox.hidden = true;
+    toast(`Could not start voice input: ${err.message}`, { kind: "error" });
+  }
 });
+
+// Sends what was said to the AI with the ideas on the canvas, then carries out the steps it returns:
+// new ideas are placed together (next to a related idea when there is one), then the other steps run in order.
+async function interpretSpeech(text) {
+  const transcript = text.trim().slice(0, MAX_TRANSCRIPT_CHARS);
+  showVoice(transcript, "Working out what you meant…");
+  store.logEvent("voice", `Said: "${transcript}"`);
+  const ideas = state.ideas.map((i) => ({ ref: `#${i.num}`, title: i.title, level: i.level, votes: i.votes.up - i.votes.down }));
+  const shown = tips.list.slice(); // the suggestions on screen while they were talking
+  const suggestions = shown.map((s) => ({ ref: s.ref, headline: s.headline }));
+  const result = await ai("interpret", { transcript, ideas, suggestions }, [], "Understanding");
+  voiceBox.hidden = true;
+  if (!result) return;
+  if (!result.steps.length) {
+    toast(result.heard || "I couldn't find an idea or an instruction in that.", { ms: 6500 });
+    store.logEvent("voice", `Understood: ${result.heard || "nothing to do"}`);
+    return;
+  }
+  toast(result.heard ? `Got it: ${result.heard}` : `Got it: ${result.steps.length} step(s).`, { ms: 7000 });
+  store.logEvent("voice", `Understood: ${result.heard} (${result.steps.length} step${result.steps.length === 1 ? "" : "s"})`);
+  await runVoiceSteps(result.steps, transcript, shown);
+}
+
+async function runVoiceSteps(steps, transcript, shown = []) {
+  const idOf = new Map(state.ideas.map((i) => [`#${i.num}`, i.id]));
+  const resolve = (ref) => {
+    const id = idOf.get(ref);
+    return id && store.getIdea(id) ? id : null;
+  };
+
+  // 1. New ideas first, so everything said at once appears together on the canvas.
+  const added = [];
+  for (const s of steps.filter((x) => x.type === "add")) {
+    const nearId = s.near ? resolve(s.near) : added.at(-1);
+    const near = nearId ? store.getIdea(nearId)?.pos : null;
+    const idea = store.addIdea(s.idea, { origin: "human", humanText: s.quote || transcript, pos: board.placeFor(state.ideas, near) });
+    idOf.set(s.key, idea.id);
+    added.push(idea.id);
+    store.logEvent("human", `Voice idea: "${s.quote || transcript}" → "${idea.title}" (L${idea.level})`, idea.id);
+  }
+  if (added.length) {
+    render();
+    added.forEach((id) => board.flash(id));
+  }
+
+  // 2. Then the other steps, one at a time, in the order they were asked for.
+  for (const s of steps) {
+    if (s.type === "add") continue;
+    const id = resolve(s.ref);
+    if (s.type === "evolve" && id) await evolve(id, s.dir);
+    else if (s.type === "breed" && resolve(s.a) && resolve(s.b)) await crossover(resolve(s.a), resolve(s.b));
+    else if (s.type === "vote" && id) vote(id, s.dir);
+    else if (s.type === "test" && id) await envtest(id, s.company);
+    else if (s.type === "refine" && id) {
+      if (s.protect) store.getIdea(id).lockedGene = s.protect;
+      await refine(id);
+    } else if (s.type === "prototype" && id) await prototype(id);
+    else if (s.type === "reject" && id) reject(id, s.reason);
+    else if (s.type === "close_details") selectIdea(null);
+    else if (s.type === "apply_suggestion") {
+      const i = tips.list.indexOf(shown[s.n - 1]);
+      if (i >= 0) applySuggestion(i);
+      else toast(`Suggestion ${s.n} is no longer on the list.`);
+    }
+  }
+}
 
 // ---------- panels, header buttons ----------
 
@@ -671,6 +894,7 @@ $("#detail").addEventListener("click", (e) => {
     store.logEvent("lock", idea.lockedGene ? `Protected ${geneLabel(idea.lockedGene)} on "${idea.title}"` : `Unprotected genes on "${idea.title}"`, id);
     return render();
   }
+  if (b.dataset.test) return envtest(id, b.dataset.test);
   const act = b.dataset.act;
   if (act === "close") selectIdea(null);
   else if (act === "refine") refine(id);
@@ -796,14 +1020,125 @@ function renderBrief() {
   $("#brief-summary").textContent = `${state.brief.customer} · ${state.brief.frustration}`;
 }
 
-function renderZones() {
-  $("#zones").innerHTML = DOMAIN.companies
+// ---------- AI suggestions (left panel) ----------
+// A few seconds after the ideas on the canvas change, the AI suggests specific improvements to them.
+// Each suggestion already contains the improved idea, so Apply is instant. Empty canvas: empty list.
+
+const SUGGEST_DELAY_MS = 4000;
+const tips = { list: [], key: "", loading: false, timer: null, error: "" };
+
+// What the suggestions depend on: which ideas exist and their content (not votes or positions).
+const canvasKey = () => JSON.stringify(state.ideas.map((i) => [i.id, i.title, i.level, i.lockedGene, i.genes]));
+const ideaSig = (i) => JSON.stringify([i.title, i.level, i.genes]);
+
+function scheduleSuggestions() {
+  if (!state.ideas.length) {
+    clearTimeout(tips.timer);
+    if (tips.list.length || tips.key || tips.loading || tips.error) {
+      Object.assign(tips, { list: [], key: "", loading: false, error: "" });
+      renderSuggestions();
+    }
+    return;
+  }
+  if (canvasKey() === tips.key) return;
+  clearTimeout(tips.timer);
+  tips.timer = setTimeout(refreshSuggestions, SUGGEST_DELAY_MS);
+}
+
+async function refreshSuggestions() {
+  clearTimeout(tips.timer);
+  if (!state.ideas.length) return scheduleSuggestions();
+  // Wait for other AI tasks and for the server status, so suggestions see the finished canvas.
+  if (inflight > 0 || status.mode === "unknown") {
+    tips.timer = setTimeout(refreshSuggestions, 2500);
+    return;
+  }
+  const key = canvasKey();
+  const chosen = [...state.ideas]
+    .sort((a, b) => b.votes.up - b.votes.down - (a.votes.up - a.votes.down) || b.num - a.num)
+    .slice(0, SUGGEST_MAX_IDEAS);
+  const basis = new Map(chosen.map((i) => [`#${i.num}`, { id: i.id, sig: ideaSig(i) }]));
+  tips.loading = true;
+  tips.error = "";
+  renderSuggestions();
+  try {
+    const ideas = chosen.map((i) => ({ ref: `#${i.num}`, votes: i.votes.up - i.votes.down, ...store.ideaPayload(i) }));
+    const res = await callPetri("suggest", { brief: state.brief, ideas });
+    if (canvasKey() !== key) return; // the canvas changed while we waited: a new request is scheduled
+    tips.list = res.result.suggestions.map((s) => ({ ...s, ...basis.get(s.ref) })).filter((s) => s.id);
+    tips.key = key;
+    store.logEvent("suggest", `AI suggested ${tips.list.length} improvement(s): ${tips.list.map((s) => `${s.ref} ${s.headline}`).join("; ") || "none"}`);
+  } catch (err) {
+    tips.error = err.code === "ACCESS" ? "Enter the class access code to get suggestions." : "Couldn't get suggestions. Press ↻ to try again.";
+    tips.key = key;
+  } finally {
+    tips.loading = false;
+    renderSuggestions();
+    scheduleSuggestions();
+  }
+}
+
+function renderSuggestions() {
+  const list = $("#suggestions");
+  const empty = !state.ideas.length;
+  $("#suggest-refresh").hidden = empty || tips.loading;
+  $("#suggest-note").textContent = empty ? "" : tips.loading ? "thinking…" : "";
+  if (empty) {
+    list.innerHTML = "";
+    return;
+  }
+  if (tips.error) {
+    list.innerHTML = `<li class="suggest-msg muted small">${esc(tips.error)}</li>`;
+    return;
+  }
+  if (!tips.list.length) {
+    list.innerHTML = tips.loading || !tips.key ? "" : '<li class="suggest-msg muted small">No improvements to suggest right now.</li>';
+    return;
+  }
+  list.innerHTML = tips.list
     .map(
-      (c) => `<div class="zone" data-zone="company:${c.id}" title="Drop an idea here to test novelty and fit">
-        <b>${esc(c.label)}</b><span class="muted">${esc(c.examples)}</span>
-      </div>`,
+      (s, n) => `<li class="suggestion${tips.loading ? " stale" : ""}">
+        <div class="suggest-top">
+          <span class="suggest-n">${n + 1}</span><b class="num">${esc(s.ref)}</b><b class="suggest-headline">${esc(s.headline)}</b>
+          <button class="primary suggest-apply" data-apply="${n}" ${pending.has(s.id) ? "disabled" : ""} title="Apply this change to ${esc(s.ref)}">Apply</button>
+        </div>
+        <p class="suggest-text">${esc(s.suggestion)}</p>
+        ${s.why ? `<p class="suggest-why muted">${esc(s.why)}</p>` : ""}
+      </li>`,
     )
     .join("");
+}
+
+function applySuggestion(n) {
+  const s = tips.list[n];
+  if (!s) return;
+  const idea = store.getIdea(s.id);
+  if (!idea || ideaSig(idea) !== s.sig) {
+    toast("That idea has changed since this suggestion. Getting fresh suggestions…");
+    refreshSuggestions();
+    return;
+  }
+  if (pending.has(idea.id)) return;
+  const oldTitle = idea.title;
+  store.evolveIdea(idea, s.idea, `AI suggestion: ${s.headline}`);
+  store.logEvent("improve", `Applied AI suggestion to "${oldTitle}" (${s.ref}): ${s.headline} → "${idea.title}"`, idea.id);
+  tips.list = tips.list.filter((x) => x !== s);
+  renderSuggestions();
+  render();
+  board.flash(idea.id);
+  toast(`Applied: ${s.headline}`);
+}
+
+$("#suggestions").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-apply]");
+  if (b) applySuggestion(Number(b.dataset.apply));
+});
+$("#suggest-refresh").addEventListener("click", () => {
+  tips.key = "";
+  refreshSuggestions();
+});
+
+function renderLevelScale() {
   const n = DOMAIN.levels.length;
   $("#level-scale").innerHTML = `
     <div class="scale-bar">${DOMAIN.levels.map((l, i) => `<span style="--lvl: var(--l${i + 1})" title="L${i + 1}: ${esc(l.label)}">L${i + 1}</span>`).join("")}</div>
@@ -822,7 +1157,7 @@ window.addEventListener("resize", () => {
 // ---------- start ----------
 
 $("#domain-name").textContent = DOMAIN.name;
-renderZones();
+renderLevelScale();
 renderBrief();
 board.resize();
 render();
@@ -853,7 +1188,8 @@ window.petri = {
   board,
   tracker,
   render,
-  actions: { seedIdeas, addHumanIdea, evolve, mutate, crossover, refine, envtest, prototype, reject, vote },
+  actions: { seedIdeas, addHumanIdea, evolve, mutate, crossover, refine, envtest, prototype, reject, vote, interpretSpeech },
   drag: { beginDrag, moveDrag, endDrag },
   camera: { askForCamera, answerCamera, startCamera },
+  suggestions: { tips, refreshSuggestions, applySuggestion },
 };

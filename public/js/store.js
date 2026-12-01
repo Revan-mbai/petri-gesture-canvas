@@ -22,7 +22,18 @@ function freshState() {
     ideas: [],
     fossils: [],
     log: [],
+    nextNum: 1,
   };
+}
+
+// Every idea gets a number (#1, #2, ...) that never changes, so people can say "make number 3 bolder".
+// Sessions saved before numbers existed get them here, in the order the ideas were created.
+function backfillNumbers(s) {
+  const all = [...s.ideas, ...s.fossils];
+  let next = Math.max(1, ...all.map((i) => (Number.isInteger(i.num) ? i.num + 1 : 1)), Number(s.nextNum) || 1);
+  for (const i of all.filter((x) => !Number.isInteger(x.num)).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) i.num = next++;
+  s.nextNum = next;
+  return s;
 }
 
 function load() {
@@ -33,7 +44,7 @@ function load() {
     if (!s || s.version !== 1 || s.domain !== DOMAIN.id || !Array.isArray(s.ideas)) return freshState();
     s.fossils = Array.isArray(s.fossils) ? s.fossils : [];
     s.log = Array.isArray(s.log) ? s.log : [];
-    return s;
+    return backfillNumbers(s);
   } catch {
     return freshState();
   }
@@ -75,8 +86,10 @@ export function findAnywhere(id) {
 }
 
 export function addIdea(raw, { origin, parents = [], pos, generation = 0, humanText = null, inherited = null, note = "" }) {
+  if (!Number.isInteger(state.nextNum)) backfillNumbers(state);
   const idea = {
     id: newId(),
+    num: state.nextNum++,
     title: raw.title,
     pitch: raw.pitch || "",
     genes: { ...raw.genes },

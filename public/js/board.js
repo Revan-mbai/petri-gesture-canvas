@@ -104,11 +104,12 @@ export class Board {
         this.cardEls.set(idea.id, el);
       }
       const pend = pending.get(idea.id);
-      const sig = JSON.stringify([idea.title, idea.level, idea.votes, idea.lockedGene, idea.tests.length, idea.origin, idea.borrowedFrom, idea.prototype ? 1 : 0, pend]);
+      const sig = JSON.stringify([idea.num, idea.title, idea.level, idea.votes, idea.lockedGene, idea.tests.length, idea.origin, idea.borrowedFrom, idea.prototype ? 1 : 0, pend]);
       if (el.dataset.sig !== sig) {
         el.dataset.sig = sig;
         el.innerHTML = `
           <div class="card-top">
+            <span class="num" title="Idea number: say &quot;number ${idea.num}&quot; to refer to it">#${idea.num}</span>
             <span class="lvl" title="Level ${idea.level}: ${esc(DOMAIN.levels[idea.level - 1].label)}">L${idea.level}</span>
             <span class="origin">${esc(ORIGIN_LABEL[idea.origin] || idea.origin)}</span>
             ${idea.lockedGene ? `<span class="lock" title="Protected gene">${LOCK_ICON}</span>` : ""}

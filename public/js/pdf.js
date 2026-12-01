@@ -29,6 +29,9 @@ const STEP = {
   restore: "Restore",
   brief: "Brief",
   camera: "Camera",
+  voice: "Voice",
+  suggest: "AI suggestions",
+  improve: "Apply suggestion",
   export: "Export",
 };
 
@@ -179,7 +182,7 @@ function ideaBlock(idea, n, titleOf) {
     stack: [
       {
         columns: [
-          { text: `${n}. ${pdfSafe(idea.title)}`, style: "h2", width: "*" },
+          { text: `${n}. ${pdfSafe(idea.title)}${idea.num ? `  (#${idea.num})` : ""}`, style: "h2", width: "*" },
           { text: levelLabel(idea.level), width: "auto", bold: true, color: LEVEL_COLORS[idea.level - 1], margin: [8, 2, 0, 0] },
         ],
       },

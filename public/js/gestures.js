@@ -23,25 +23,35 @@ export function pinchPoint(lm) {
 }
 
 // Pinch on/off with hysteresis so the grab does not flicker at the threshold.
+// A pinch starts after `startFrames` closed frames in a row and ends after `endFrames` open frames in a row,
+// so one noisy frame during a fast move does not drop the card.
 export class PinchState {
-  constructor(on = 0.33, off = 0.5) {
+  constructor(on = 0.38, off = 0.55, { startFrames = 2, endFrames = 3 } = {}) {
     this.on = on;
     this.off = off;
+    this.startFrames = startFrames;
+    this.endFrames = endFrames;
     this.active = false;
+    this.streak = 0;
   }
   update(ratio) {
-    if (!this.active && ratio < this.on) {
+    const flipping = this.active ? ratio > this.off : ratio < this.on;
+    this.streak = flipping ? this.streak + 1 : 0;
+    if (!this.active && this.streak >= this.startFrames) {
       this.active = true;
+      this.streak = 0;
       return "start";
     }
-    if (this.active && ratio > this.off) {
+    if (this.active && this.streak >= this.endFrames) {
       this.active = false;
+      this.streak = 0;
       return "end";
     }
     return null;
   }
   reset() {
     this.active = false;
+    this.streak = 0;
   }
 }
 
@@ -91,6 +101,10 @@ export class OneEuro {
     return y;
   }
 }
+
+// Settings for the hand cursor (pixels). Lighter smoothing than the One Euro defaults so the cursor
+// keeps up with the hand: a faster speed estimate (dCutoff) and more speed-adaptive cutoff (beta).
+export const CURSOR_FILTER = { minCutoff: 2.0, beta: 0.04, dCutoff: 2.0 };
 
 export class PointFilter {
   constructor(opts) {
@@ -152,34 +166,42 @@ export function isFlick(samples, { speed = 2000, minDistance = 80, windowMs = 10
 
 // Fires once when the same label is held for `holdMs`. The same label must then wait
 // `cooldownMs` before it can fire again (stops accidental double votes); other labels are not blocked.
+// The gesture classifier often drops to "None" for a frame or two while a hand is held still;
+// gaps shorter than `graceMs` do not restart the hold.
 export class HoldDetector {
-  constructor(holdMs = 600, cooldownMs = 1500) {
+  constructor(holdMs = 500, cooldownMs = 1500, graceMs = 250) {
     this.holdMs = holdMs;
     this.cooldownMs = cooldownMs;
+    this.graceMs = graceMs;
     this.label = null;
     this.since = 0;
+    this.lastSeen = -Infinity;
     this.fired = false;
     this.lastFired = { label: null, at: -Infinity };
   }
   update(label, t) {
-    if (label !== this.label) {
-      this.label = label;
-      this.since = t;
-      this.fired = false;
+    if (label && label === this.label) {
+      this.lastSeen = t;
+      if (this.fired) return null;
+      const coolingDown = this.lastFired.label === label && t - this.lastFired.at < this.cooldownMs;
+      if (t - this.since >= this.holdMs && !coolingDown) {
+        this.fired = true;
+        this.lastFired = { label, at: t };
+        return label;
+      }
       return null;
     }
-    if (!label || this.fired) return null;
-    const coolingDown = this.lastFired.label === label && t - this.lastFired.at < this.cooldownMs;
-    if (t - this.since >= this.holdMs && !coolingDown) {
-      this.fired = true;
-      this.lastFired = { label, at: t };
-      return label;
-    }
+    if (!label && this.label && t - this.lastSeen <= this.graceMs) return null; // brief dropout
+    this.label = label;
+    this.since = t;
+    this.lastSeen = t;
+    this.fired = false;
     return null;
   }
   reset() {
     this.label = null;
     this.fired = false;
+    this.lastSeen = -Infinity;
   }
 }
 

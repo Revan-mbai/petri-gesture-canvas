@@ -2,7 +2,7 @@
 // The camera image fills the screen behind the canvas. No video leaves the laptop.
 // Emits pointer updates (one per hand) and held gestures.
 
-import { HoldDetector, LM, PinchState, PointFilter, coverLayout, pinchPoint, pinchRatio, videoToScreen } from "./gestures.js";
+import { CURSOR_FILTER, HoldDetector, PinchState, PointFilter, coverLayout, pinchPoint, pinchRatio, videoToScreen } from "./gestures.js";
 
 const VERSION = "0.10.14";
 const TASKS_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}/vision_bundle.mjs`;
@@ -11,7 +11,14 @@ const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
 
 const HELD_GESTURES = ["Thumb_Up", "Thumb_Down", "Open_Palm"];
-const LOST_AFTER_MS = 250;
+const GESTURE_MIN_SCORE = 0.55;
+// How long a hand can vanish before it counts as gone. Longer while pinching, because fast moves
+// blur the image and tracking often blinks out for a few frames mid-drag.
+const LOST_AFTER_MS = 300;
+const LOST_WHILE_PINCHING_MS = 800;
+// One hand: with two, MediaPipe re-runs its (slow) whole-frame palm search on every frame
+// until it finds a second hand, which is what made tracking lag with one hand up.
+const NUM_HANDS = 1;
 
 const CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
@@ -38,15 +45,19 @@ function cameraError(err) {
 }
 
 export class HandTracker {
-  constructor({ video, canvas, onPointer, onPointerLost, onGesture, onStatus }) {
-    Object.assign(this, { video, canvas, onPointer, onPointerLost, onGesture, onStatus });
+  constructor({ video, canvas, onPointer, onPointerLost, onGesture, onStatus, onStats }) {
+    Object.assign(this, { video, canvas, onPointer, onPointerLost, onGesture, onStatus, onStats });
     this.hands = new Map();
     this.running = false;
     this.starting = false;
     this.recognizer = null;
+    this.delegate = null;
     this.stream = null;
     this.layout = null;
     this.lastVideoTime = -1;
+    this.frames = 0;
+    this.inferMs = 0;
+    this.statsAt = 0;
     this.loop = this.loop.bind(this);
     this.updateLayout = this.updateLayout.bind(this);
     video.addEventListener("loadedmetadata", this.updateLayout);
@@ -65,15 +76,19 @@ export class HandTracker {
       vision.GestureRecognizer.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: MODEL_URL, delegate },
         runningMode: "VIDEO",
-        numHands: 2,
+        numHands: NUM_HANDS,
         minHandDetectionConfidence: 0.6,
-        minHandPresenceConfidence: 0.6,
+        minHandPresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,
       });
     try {
-      return await make("GPU");
+      const r = await make("GPU");
+      this.delegate = "GPU";
+      return r;
     } catch {
-      return await make("CPU");
+      const r = await make("CPU");
+      this.delegate = "CPU";
+      return r;
     }
   }
 
@@ -91,7 +106,7 @@ export class HandTracker {
       this.onStatus?.("starting");
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: "user" },
           audio: false,
         });
       } catch (err) {
@@ -130,6 +145,9 @@ export class HandTracker {
     this.video.srcObject = null;
     for (const key of this.hands.keys()) this.onPointerLost?.(key);
     this.hands.clear();
+    this.frames = 0;
+    this.inferMs = 0;
+    this.statsAt = 0;
     this.canvas.getContext("2d").clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.onStatus?.("off");
   }
@@ -158,8 +176,23 @@ export class HandTracker {
     } catch {
       return;
     }
+    this.countFrame(now, performance.now() - now);
     this.process(result, now);
     this.draw(result);
+  }
+
+  // Reports tracked frames per second and model time about once a second, for the top-bar readout.
+  countFrame(now, ms) {
+    this.frames += 1;
+    this.inferMs += ms;
+    if (!this.statsAt) this.statsAt = now;
+    const span = now - this.statsAt;
+    if (span >= 1000) {
+      this.onStats?.({ fps: Math.round((this.frames * 1000) / span), inferMs: Math.round(this.inferMs / this.frames), delegate: this.delegate });
+      this.frames = 0;
+      this.inferMs = 0;
+      this.statsAt = now;
+    }
   }
 
   process(result, now) {
@@ -175,17 +208,18 @@ export class HandTracker {
 
       let hand = this.hands.get(key);
       if (!hand) {
-        hand = { filter: new PointFilter({ minCutoff: 1.2, beta: 0.01 }), pinch: new PinchState(), hold: new HoldDetector(650, 1500), lastSeen: now };
+        hand = { filter: new PointFilter(CURSOR_FILTER), pinch: new PinchState(), hold: new HoldDetector(), lastSeen: now };
         this.hands.set(key, hand);
       }
+      // After a gap, restart smoothing so the cursor jumps to the hand instead of sliding from the old spot.
+      if (now - hand.lastSeen > 150) hand.filter.reset();
       hand.lastSeen = now;
 
       const p = pinchPoint(lm);
       const point = hand.filter.filter(videoToScreen(p.x, p.y, layout), now);
       const pinchEvent = hand.pinch.update(pinchRatio(lm));
       const top = result.gestures?.[i]?.[0];
-      const gesture = top && top.score > 0.6 ? top.categoryName : "None";
-      const palm = videoToScreen(lm[LM.MIDDLE_MCP].x, lm[LM.MIDDLE_MCP].y, layout);
+      const gesture = top && top.score >= GESTURE_MIN_SCORE ? top.categoryName : "None";
 
       let holdProgress = 0;
       if (hand.pinch.active) {
@@ -195,12 +229,13 @@ export class HandTracker {
         const fired = hand.hold.update(label, now);
         if (label && !hand.hold.fired) holdProgress = Math.min(1, (now - hand.hold.since) / hand.hold.holdMs);
         if (fired) {
+          // Aim with the cursor the person sees (not the palm centre, which sits lower).
           this.onGesture?.({
             key,
             type: fired === "Open_Palm" ? "select" : "vote",
             dir: fired === "Thumb_Up" ? 1 : fired === "Thumb_Down" ? -1 : 0,
-            x: palm.x,
-            y: palm.y,
+            x: point.x,
+            y: point.y,
           });
         }
       }
@@ -209,7 +244,8 @@ export class HandTracker {
     });
 
     for (const [key, hand] of this.hands) {
-      if (!seen.has(key) && now - hand.lastSeen > LOST_AFTER_MS) {
+      const limit = hand.pinch.active ? LOST_WHILE_PINCHING_MS : LOST_AFTER_MS;
+      if (!seen.has(key) && now - hand.lastSeen > limit) {
         this.hands.delete(key);
         this.onPointerLost?.(key);
       }
@@ -217,18 +253,17 @@ export class HandTracker {
   }
 
   // Draws a light hand skeleton over the video, lined up with the hand you see.
+  // Drawn at 1 canvas pixel per CSS pixel: sharper is not worth clearing a 4x larger canvas every frame.
   draw(result) {
     const c = this.canvas;
     const ctx = c.getContext("2d");
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.round(window.innerWidth * dpr);
-    const h = Math.round(window.innerHeight * dpr);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
     if (c.width !== w || c.height !== h) {
       c.width = w;
       c.height = h;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.clearRect(0, 0, w, h);
     const at = (p) => videoToScreen(p.x, p.y, this.layout, { clamp: false });
     ctx.lineWidth = 2;
     for (const lm of result.landmarks || []) {
