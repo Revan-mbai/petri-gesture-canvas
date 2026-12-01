@@ -1,0 +1,13 @@
+{
+  "name": "petri-gesture-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Petri: a gesture-controlled AI ideation canvas where insurance ideas mutate, breed and get tested against real companies.",
+  "type": "module",
+  "scripts": {
+    "dev": "vercel dev"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.10.0"
+  }
+}

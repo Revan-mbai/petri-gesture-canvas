@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Petri Idea Lab</title>
+    <meta name="description" content="Gesture canvas for evolving insurance ideas with AI: mutate, breed, vote and test ideas against real companies." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2319c2a0' opacity='.25'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2319c2a0' stroke-width='2'/%3E%3Ccircle cx='13' cy='14' r='2.5' fill='%23a855f7'/%3E%3Ccircle cx='19' cy='18' r='2' fill='%23ec4899'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <div>
+          <h1>Petri</h1>
+          <p id="domain-name" class="muted"></p>
+        </div>
+      </div>
+      <div class="top-status">
+        <span id="mode-chip" class="chip" data-mode="unknown">Connecting…</span>
+        <span id="busy" class="chip busy" hidden></span>
+      </div>
+      <nav class="top-actions" aria-label="Session">
+        <button id="brief-btn" class="ghost" title="Edit the session brief">Brief</button>
+        <button id="help-btn" class="ghost">Gestures</button>
+        <button id="export-md" class="ghost" title="Download the session as Markdown for your report">Export .md</button>
+        <button id="export-json" class="ghost" title="Download the raw session data">.json</button>
+        <button id="reset-btn" class="ghost">New session</button>
+      </nav>
+    </header>
+
+    <main class="layout">
+      <section id="board" class="board" aria-label="Idea canvas">
+        <svg class="rings" aria-hidden="true"></svg>
+        <div class="cards"></div>
+        <div class="ring-hint" hidden></div>
+        <div id="empty-hint" class="empty-hint">
+          <p><b>The dish is empty.</b></p>
+          <p>Press <b>Seed ideas</b> for conventional starters, or add your own idea on the right.</p>
+          <p class="muted">Centre = conventional · edge = extreme. Drag a card outward to make it bolder.</p>
+        </div>
+        <p id="brief-summary" class="brief-summary muted"></p>
+      </section>
+
+      <aside class="rail">
+        <div class="panel">
+          <h2>Add ideas</h2>
+          <form id="idea-form" class="idea-form">
+            <input id="idea-input" name="idea" autocomplete="off" maxlength="600" placeholder="Type an idea, or press the mic and say it" aria-label="Your idea" />
+            <button type="button" id="mic-btn" class="icon-btn" aria-pressed="false" title="Say your idea">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+              <span class="sr-only">Voice input</span>
+            </button>
+            <button type="submit">Add</button>
+          </form>
+          <button id="seed-btn" class="primary wide">Seed ideas</button>
+        </div>
+
+        <div class="panel">
+          <h2>Test against companies</h2>
+          <div id="zones" class="zones"></div>
+        </div>
+
+        <button id="fossil-btn" class="zone fossil" data-zone="fossil" title="Flick a card away, or drop it here, to reject it. Click to see rejected ideas.">
+          <b>Fossil record</b>
+          <span class="muted"><span id="fossil-count">0</span> rejected · click to restore</span>
+        </button>
+
+        <div id="cam-box" class="panel cam-box">
+          <div class="cam-view">
+            <video id="cam-video" playsinline muted></video>
+            <canvas id="cam-canvas"></canvas>
+          </div>
+          <button id="cam-btn" class="wide" data-state="off">Start camera</button>
+          <p id="cam-status" class="muted small">Camera off. Mouse still works.</p>
+        </div>
+      </aside>
+    </main>
+
+    <aside id="detail" class="detail" hidden aria-label="Idea details"></aside>
+    <div id="cursors" class="cursors" aria-hidden="true"></div>
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+    <div id="help-modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-labelledby="help-title">
+        <h2 id="help-title">How Petri works</h2>
+        <p>Ideas are organisms. Their 8 genes (risk, trigger, payer and so on) mutate and combine. Rings show how unconventional an idea is.</p>
+        <table class="legend">
+          <thead><tr><th>Do this</th><th>With a hand</th><th>With a mouse</th></tr></thead>
+          <tbody>
+            <tr><td>Move or cluster an idea</td><td>Pinch it, move, release</td><td>Drag</td></tr>
+            <tr><td><b>Mutate</b> it bolder or tamer</td><td>Pinch and move it to an outer or inner ring</td><td>Drag across rings</td></tr>
+            <tr><td><b>Breed</b> two ideas</td><td>Pinch one and release it on another</td><td>Drop one card on another</td></tr>
+            <tr><td><b>Vote</b></td><td>Hold 👍 or 👎 near a card</td><td>▲ / ▼ on the card</td></tr>
+            <tr><td>Open details</td><td>Hold an open palm near a card, or pinch-tap it</td><td>Click the card</td></tr>
+            <tr><td><b>Test</b> against companies</td><td>Release it on a company zone</td><td>Drop on a company zone</td></tr>
+            <tr><td><b>Reject</b></td><td>Flick it away fast</td><td>Fling it, or drop on the fossil record</td></tr>
+          </tbody>
+        </table>
+        <p class="muted small">In the detail panel, lock (🔒) the gene that makes an idea original, then press <b>Refine</b>. The AI makes it more feasible without touching that gene.</p>
+        <div class="modal-actions"><button data-close class="primary">Got it</button></div>
+      </div>
+    </div>
+
+    <div id="brief-modal" class="modal" hidden>
+      <form id="brief-form" class="modal-card" role="dialog" aria-labelledby="brief-title">
+        <h2 id="brief-title">Session brief</h2>
+        <p class="muted small">The AI uses this for every action in this session.</p>
+        <label>Customer <input name="customer" required maxlength="200" /></label>
+        <label>Life moment <input name="moment" required maxlength="200" /></label>
+        <label>Frustration <textarea name="frustration" required maxlength="300" rows="2"></textarea></label>
+        <div class="modal-actions"><button type="button" data-close class="ghost">Cancel</button><button type="submit" class="primary">Save brief</button></div>
+      </form>
+    </div>
+
+    <div id="access-modal" class="modal" hidden>
+      <form id="access-form" class="modal-card" role="dialog" aria-labelledby="access-title">
+        <h2 id="access-title">Class access code</h2>
+        <p class="muted small">This deployment is protected so strangers can't use up the AI credits. Ask the group for the code.</p>
+        <label>Access code <input name="code" type="password" required autocomplete="off" /></label>
+        <div class="modal-actions"><button type="button" data-close class="ghost">Cancel</button><button type="submit" class="primary">Save</button></div>
+      </form>
+    </div>
+
+    <div id="fossil-modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-labelledby="fossil-title">
+        <h2 id="fossil-title">Fossil record</h2>
+        <p class="muted small">Rejected ideas are kept so you can analyse failures in your report.</p>
+        <ul id="fossil-list" class="fossil-list"></ul>
+        <div class="modal-actions"><button data-close class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <div id="reset-modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-labelledby="reset-title">
+        <h2 id="reset-title">Start a new session?</h2>
+        <p>This clears every idea, the fossil record and the event log from this browser. Export first if you want to keep them.</p>
+        <div class="modal-actions"><button data-close class="ghost">Cancel</button><button id="reset-confirm" class="danger">Clear and start over</button></div>
+      </div>
+    </div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
